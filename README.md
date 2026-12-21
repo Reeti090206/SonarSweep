@@ -2,18 +2,58 @@
 
 **SonarSweep** is an autonomous, crash-safe multi-agent system built with **Future AGI Omega**, **Google Gemini**, **Tirion CLI**, and **SonarQube Cloud** for the Night Shift competition.
 
-It monitors SonarQube Cloud for bugs, vulnerabilities, and code smells, designs safe fix plans, applies verified fixes on isolated Git branches using Tirion, runs tests, and generates a Morning Report for human review. It never automatically merges or deploys code.
+While your team is offline, SonarSweep monitors SonarQube Cloud for bugs, vulnerabilities, and code smells, designs safe fix plans, applies verified fixes on isolated Git branches using Tirion, runs your test suite, and generates a **Morning Report** for human review. **It never automatically merges or deploys code.**
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    SQ["SonarQube Cloud (/api/issues/search)"] -->|"Open Issues"| ORCH["Omega Night Shift Orchestrator (src/orchestrator/night-shift.ts)"]
+    ORCH -->|"Step 1: Triage & Deduplicate"| SCOUT["Agent 1: Sonar Scout (Gemini via Omega SDK)"]
+    SCOUT -->|"Prioritized Queue"| PLANNER["Agent 2: Fix Planner (Gemini via Omega SDK)"]
+    PLANNER -->|"Safe & Approved"| GATE{"Human Approval Gate"}
+    PLANNER -->|"Unsafe / Sensitive Path"| REJECT["Rejected & Logged"]
+    GATE -->|"Needs Human Review"| REJECT
+    GATE -->|"Approved"| WORKER["Agent 3: Tirion Worker (Omega SubagentSupervisor + Tirion CLI)"]
+    WORKER -->|"Checkout sonarsweep/<issue>"| GIT["Isolated Git Branch"]
+    GIT -->|"Run Tests"| TESTS{"Tests Pass?"}
+    TESTS -->|"Yes"| COMMIT["Commit on Branch (Never Merge)"]
+    TESTS -->|"No"| FAIL["Record Failure on Branch"]
+    ORCH <-->|"Superstep Checkpoints"| STORE["FileWorkflowRunStore + NightShiftStateStore"]
+    ORCH -->|"JSONL Logs"| RUNS["runs/*.jsonl"]
+    COMMIT --> REPORT["Morning Report (reports/*-morning-report.md)"]
+    REJECT --> REPORT
+    FAIL --> REPORT
+```
 
 ---
 
 ## What We Built
 
-- **Agent 1 – Sonar Scout (`src/agents/sonar-scout.ts`):** Fetches open SonarQube issues, categorizes them (`BUG`, `VULNERABILITY`, `CODE_SMELL`), removes duplicates, and prioritizes them using Gemini via Future AGI Omega.
-- **Agent 2 – Fix Planner (`src/agents/fix-planner.ts`):** Inspects target source files safely, identifies root causes, assesses risk, rejects unsafe/sensitive paths (such as `.env` or secret files), and requires human approval for high-risk or security-sensitive changes.
-- **Agent 3 – Tirion Worker (`src/agents/tirion-worker.ts`):** Runs Tirion CLI headlessly under Omega's `SubagentSupervisor` on isolated `sonarsweep/<issue-key>` branches, runs the test suite, and commits only on the feature branch.
-- **Crash-Safe Omega Orchestrator (`src/orchestrator/night-shift.ts`):** Coordinates all three agents using Omega workflows (`defineWorkflow`, `createWorkflowCheckpointer`, `FileWorkflowRunStore`), saves persistent checkpoints (`src/storage/state-store.ts`), supports 6-hour autonomous sessions (`src/night-shift-daemon.ts`), graceful stop (`src/stop.ts`), and crash recovery (`src/resume.ts`).
-- **External Integrations (`src/integrations/`):** Connects to SonarQube Cloud (`sonarqube.ts`), local Git (`git.ts`), and GitHub (`github.ts`) to open Pull Requests for human review.
-- **Logging, Reports & QA (`src/storage/run-logger.ts`, `src/reports/morning-report.ts`):** Writes redacted JSONL execution logs to `runs/`, generates Morning Reports in `reports/`, and includes TypeScript checks, unit/integration/crash-recovery tests (`tests/`), and SonarQube configuration (`sonar-project.properties`).
+### 1. Three Specialist Agents (`src/agents/`)
+- **Agent 1 – Sonar Scout (`src/agents/sonar-scout.ts`):** Connects to SonarQube Cloud, categorizes issues into `BUG`, `VULNERABILITY`, and `CODE_SMELL`, detects and skips duplicates, and prioritizes issues by severity and impact using Gemini (`runAgent` from `@future-agi/omega-sdk`).
+- **Agent 2 – Fix Planner (`src/agents/fix-planner.ts`):** Safely reads the target source file inside the repository (blocking path traversal and sensitive files like `.env`, `.key`, `.pem`), analyzes the root cause, produces a minimal step-by-step fix plan, assesses risk (`low` / `medium` / `high`), and enforces a human-approval gate for high-risk, `VULNERABILITY`, or `BLOCKER` issues.
+- **Agent 3 – Tirion Worker (`src/agents/tirion-worker.ts`):** Runs Tirion CLI headlessly (`tirion --prompt ... --mode build --prompt-permission-mode allow-and-record --timeout ... -C ...`) supervised by Omega's `SubagentSupervisor` and `FileSubagentSessionStore`. It creates an isolated `sonarsweep/<issue-key>` branch, runs the repository's test suite after changes, and commits only if tests pass.
+
+### 2. Crash-Safe Omega Orchestration & 6-Hour Night Shift (`src/orchestrator/`)
+- **Checkpointed Workflows (`src/orchestrator/night-shift.ts`):** Coordinates all three agents using Omega's `createOmega`, `defineWorkflow`, `inputStep`, `toolStep`, `outputStep`, and `createWorkflowCheckpointer` backed by `FileWorkflowRunStore` (`runs/state/workflow-runs.json`).
+- **Persistent State & Deduplication (`src/storage/state-store.ts`):** Atomically persists `completedTaskIds`, `pendingTaskIds`, `pendingIssues`, `agentOutputs`, `currentStage`, `lastCheckpoint`, and timestamps to `runs/state/nightshift-state.json` so interrupted runs resume cleanly without repeating completed tasks.
+- **6-Hour Autonomous Session (`src/night-shift-daemon.ts`):** Runs continuous scheduled polling cycles for up to 6 hours (`21600000` ms) with configurable retry policies, API call budgets, controlled concurrency, and graceful shutdown (`src/stop.ts` or `SIGINT`/`SIGTERM`).
+
+### 3. External Integrations, Logging & Reporting
+- **SonarQube Cloud (`src/integrations/sonarqube.ts`):** Authenticates via `SONARQUBE_TOKEN` to fetch open issues, severities, and statuses, and checks the Quality Gate (`src/utils/check-quality-gate.ts`).
+- **Git & GitHub (`src/integrations/git.ts`, `src/integrations/github.ts`):** Creates isolated feature branches, blocks direct pushes to `main` or `master`, and opens Pull Requests for human review using `GITHUB_TOKEN`.
+- **Timestamped Logs & Morning Reports (`src/storage/run-logger.ts`, `src/reports/morning-report.ts`):** Writes secret-redacted JSONL logs (`sessionId`, `timestamp`, `agentName`, `taskId`, `stage`, `status`, `error`) into `runs/` and generates a Markdown Morning Report in `reports/` summarizing discovered, analyzed, proposed, completed, rejected, and failed items.
+
+---
+
+## Security & Safety Guarantees
+
+- **No hardcoded secrets:** All keys (`GEMINI_API_KEY`, `SONARQUBE_TOKEN`, `GITHUB_TOKEN`) are read from `.env` / environment variables and redacted from logs and reports via `redactSecrets()`.
+- **No auto-merge or auto-deploy:** All fixes stay on isolated `sonarsweep/<issue-key>` branches (or open PRs) for human review.
+- **Sensitive file protection:** Fix Planner automatically rejects changes to `.env`, `.key`, `.pem`, or paths outside the target repository.
 
 ---
 
@@ -50,18 +90,24 @@ SonarSweep/
 ## Setup & Commands
 
 ```powershell
-# 1. Install dependencies
+# 1. Install dependencies (Node.js >= 22.18.0)
 npm install
 
 # 2. Configure local environment variables
 Copy-Item .env.example .env
 
-# 3. Run TypeScript checks, tests, and coverage
+# 3. Verify live connections (optional, requires keys in .env)
+npm run check:gemini
+npm run check:integrations
+npm run check:quality-gate
+
+# 4. Run TypeScript checks, unit/integration/crash-recovery tests, and coverage
 npm run qa
 
-# 4. Run SonarSweep
+# 5. Run SonarSweep
 npm start              # Single Night Shift cycle
 npm run night-shift    # 6-hour autonomous session
 npm run stop           # Graceful shutdown
 npm run resume         # Resume from last saved checkpoint
+npm run demo           # Live Gemini demo on a temporary Git repo
 ```
