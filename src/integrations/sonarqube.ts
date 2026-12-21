@@ -78,7 +78,7 @@ export async function fetchSonarQubeIssues(
     url.searchParams.set("organization", options.organization);
   }
 
-  const authHeader = `Basic ${Buffer.from(`${options.token}:`).toString("base64")}`;
+  const authHeader = `Bearer ${options.token}`;
   const response = await fetchImpl(url.toString(), {
     method: "GET",
     headers: {
@@ -87,6 +87,16 @@ export async function fetchSonarQubeIssues(
     }
   });
 
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(
+      `SonarQube authentication failed (HTTP ${response.status}). Check SONARQUBE_TOKEN and project permissions.`
+    );
+  }
+  if (response.status === 404) {
+    throw new Error(
+      `SonarQube project not found (HTTP 404). Check SONARQUBE_PROJECT_KEY (${options.projectKey}) and SONARQUBE_ORGANIZATION.`
+    );
+  }
   if (!response.ok) {
     throw new Error(`SonarQube API request failed with status ${response.status} ${response.statusText}`);
   }

@@ -8,6 +8,9 @@ export interface SonarSweepConfig {
   readonly sonarQubeToken?: string;
   readonly sonarQubeProjectKey?: string;
   readonly sonarQubeOrganization?: string;
+  readonly githubToken?: string;
+  readonly githubOwner?: string;
+  readonly githubRepo?: string;
   readonly targetRepo: string;
   readonly baseBranch: string;
   readonly tirionBin: string;
@@ -55,6 +58,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
     sonarQubeToken: env.SONARQUBE_TOKEN?.trim() || undefined,
     sonarQubeProjectKey: env.SONARQUBE_PROJECT_KEY?.trim() || undefined,
     sonarQubeOrganization: env.SONARQUBE_ORGANIZATION?.trim() || undefined,
+    githubToken: env.GITHUB_TOKEN?.trim() || undefined,
+    githubOwner: env.GITHUB_OWNER?.trim() || undefined,
+    githubRepo: env.GITHUB_REPO?.trim() || undefined,
     targetRepo,
     baseBranch: env.SONARSWEEP_BASE_BRANCH?.trim() || "main",
     tirionBin: env.TIRION_BIN?.trim() || "tirion",
@@ -70,9 +76,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
 /**
  * Replaces any known secret values in a string before logging or saving reports.
  */
-export function redactSecrets(text: string, config: Pick<SonarSweepConfig, "geminiApiKey" | "sonarQubeToken">): string {
+export function redactSecrets(
+  text: string,
+  config: Pick<SonarSweepConfig, "geminiApiKey" | "sonarQubeToken" | "githubToken">
+): string {
   let output = text;
-  const secrets = [config.geminiApiKey, config.sonarQubeToken].filter(
+  const secrets = [config.geminiApiKey, config.sonarQubeToken, config.githubToken].filter(
     (s): s is string => typeof s === "string" && s.length >= 4
   );
 

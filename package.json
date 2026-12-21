@@ -9,7 +9,8 @@
     "test": "tsx --test tests/**/*.test.ts",
     "start": "tsx src/index.ts",
     "demo": "tsx src/utils/demo-night-shift.ts",
-    "check:gemini": "tsx src/utils/gemini-check.ts"
+    "check:gemini": "tsx src/utils/gemini-check.ts",
+    "check:integrations": "tsx src/utils/check-integrations.ts"
   },
   "keywords": [],
   "author": "",
