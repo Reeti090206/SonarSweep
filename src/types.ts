@@ -59,11 +59,39 @@ export interface IssueOutcomeRecord {
   readonly processedAt: string;
 }
 
+export type WorkflowStage =
+  | "idle"
+  | "scouting"
+  | "planning"
+  | "executing"
+  | "reporting"
+  | "completed";
+
+export interface SavedAgentOutputs {
+  readonly scoutRationale?: string;
+  readonly plan?: FixPlan;
+  readonly workerResult?: WorkerResult;
+}
+
+export interface CheckpointSummary {
+  readonly taskId: string;
+  readonly issueKey: string;
+  readonly stage: WorkflowStage;
+  readonly superstep?: number;
+  readonly savedAt: string;
+}
+
 export interface NightShiftState {
   readonly sessionId: string;
   readonly startedAt: string;
   readonly expiresAt: string;
+  readonly currentStage: WorkflowStage;
   readonly lastCheckpointAt?: string;
+  readonly lastCheckpoint?: CheckpointSummary;
   readonly activeWorkflowRunId?: string;
+  readonly completedTaskIds: readonly string[];
+  readonly pendingTaskIds: readonly string[];
+  readonly pendingIssues: readonly PrioritizedIssue[];
+  readonly agentOutputs: Record<string, SavedAgentOutputs>;
   readonly processedIssues: Record<string, IssueOutcomeRecord>;
 }

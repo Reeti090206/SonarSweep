@@ -1,11 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FileSubagentSessionStore, FileWorkflowRunStore } from "@future-agi/omega-core";
-import type { IssueOutcomeRecord, NightShiftState } from "../types.js";
+import type {
+  CheckpointSummary,
+  IssueOutcomeRecord,
+  NightShiftState,
+  PrioritizedIssue,
+  SavedAgentOutputs,
+  WorkflowStage
+} from "../types.js";
 
 /**
  * Manages crash-safe persistent state for SonarSweep:
- * - Atomic JSON state for deduplication & 6-hour session tracking
+ * - Atomic JSON state for task IDs, pending queue, agent outputs, stage, & timestamps
  * - Omega FileWorkflowRunStore for workflow superstep checkpoints
  * - Omega FileSubagentSessionStore for Tirion worker supervision records
  */
@@ -38,6 +45,11 @@ export class NightShiftStateStore {
       sessionId: `nightshift-${now.toISOString().replace(/[:.]/g, "-")}`,
       startedAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + sessionDurationMs).toISOString(),
+      currentStage: "idle",
+      completedTaskIds: existing?.completedTaskIds ?? [],
+      pendingTaskIds: [],
+      pendingIssues: [],
+      agentOutputs: existing?.agentOutputs ?? {},
       processedIssues: existing?.processedIssues ?? {}
     };
     this.saveState(fresh);
@@ -49,7 +61,21 @@ export class NightShiftStateStore {
       return undefined;
     }
     const raw = readFileSync(this.stateFilePath, "utf8");
-    return JSON.parse(raw) as NightShiftState;
+    const parsed = JSON.parse(raw) as Partial<NightShiftState>;
+    return {
+      sessionId: parsed.sessionId ?? "unknown",
+      startedAt: parsed.startedAt ?? new Date().toISOString(),
+      expiresAt: parsed.expiresAt ?? new Date().toISOString(),
+      currentStage: parsed.currentStage ?? "idle",
+      lastCheckpointAt: parsed.lastCheckpointAt,
+      lastCheckpoint: parsed.lastCheckpoint,
+      activeWorkflowRunId: parsed.activeWorkflowRunId,
+      completedTaskIds: parsed.completedTaskIds ?? [],
+      pendingTaskIds: parsed.pendingTaskIds ?? [],
+      pendingIssues: parsed.pendingIssues ?? [],
+      agentOutputs: parsed.agentOutputs ?? {},
+      processedIssues: parsed.processedIssues ?? {}
+    };
   }
 
   /**
@@ -63,27 +89,100 @@ export class NightShiftStateStore {
     renameSync(tmpPath, this.stateFilePath);
   }
 
-  /**
-   * Checks whether an issue has already been processed in this or a prior session.
-   */
   hasProcessedIssue(issueKey: string): boolean {
     const state = this.loadState();
     return Boolean(state?.processedIssues[issueKey]);
   }
 
+  setStage(stage: WorkflowStage, now: Date = new Date()): NightShiftState {
+    const current = this.requireState();
+    const updated: NightShiftState = {
+      ...current,
+      currentStage: stage,
+      lastCheckpointAt: now.toISOString()
+    };
+    this.saveState(updated);
+    return updated;
+  }
+
+  setPendingQueue(issues: readonly PrioritizedIssue[], now: Date = new Date()): NightShiftState {
+    const current = this.requireState();
+    const pendingIssues = issues.filter((i) => !current.processedIssues[i.key]);
+    const pendingTaskIds = pendingIssues.map((i) => `task-${current.sessionId}-${i.key}`);
+
+    const updated: NightShiftState = {
+      ...current,
+      currentStage: pendingIssues.length > 0 ? "planning" : "completed",
+      lastCheckpointAt: now.toISOString(),
+      pendingIssues,
+      pendingTaskIds
+    };
+    this.saveState(updated);
+    return updated;
+  }
+
+  saveAgentOutput(
+    issueKey: string,
+    patch: Partial<SavedAgentOutputs>,
+    now: Date = new Date()
+  ): NightShiftState {
+    const current = this.requireState();
+    const existing = current.agentOutputs[issueKey] ?? {};
+    const updated: NightShiftState = {
+      ...current,
+      lastCheckpointAt: now.toISOString(),
+      agentOutputs: {
+        ...current.agentOutputs,
+        [issueKey]: { ...existing, ...patch }
+      }
+    };
+    this.saveState(updated);
+    return updated;
+  }
+
+  recordCheckpoint(checkpoint: CheckpointSummary): NightShiftState {
+    const current = this.requireState();
+    const updated: NightShiftState = {
+      ...current,
+      currentStage: checkpoint.stage,
+      lastCheckpointAt: checkpoint.savedAt,
+      lastCheckpoint: checkpoint
+    };
+    this.saveState(updated);
+    return updated;
+  }
+
   /**
-   * Records a completed/rejected/failed issue outcome as a durable checkpoint.
+   * Records a completed/rejected/failed issue outcome as a durable checkpoint
+   * and moves its taskId from pendingTaskIds to completedTaskIds.
    */
-  recordIssueOutcome(outcome: IssueOutcomeRecord, now: Date = new Date()): NightShiftState {
-    const current = this.loadState();
-    if (!current) {
-      throw new Error("Cannot record issue outcome before a NightShift session is initialized.");
-    }
+  recordIssueOutcome(
+    outcome: IssueOutcomeRecord,
+    taskId?: string,
+    now: Date = new Date()
+  ): NightShiftState {
+    const current = this.requireState();
+    const resolvedTaskId = taskId ?? `task-${current.sessionId}-${outcome.issueKey}`;
+    const completedTaskIds = current.completedTaskIds.includes(resolvedTaskId)
+      ? current.completedTaskIds
+      : [...current.completedTaskIds, resolvedTaskId];
+
+    const pendingTaskIds = current.pendingTaskIds.filter((id) => id !== resolvedTaskId);
+    const pendingIssues = current.pendingIssues.filter((i) => i.key !== outcome.issueKey);
 
     const updated: NightShiftState = {
       ...current,
       lastCheckpointAt: now.toISOString(),
       activeWorkflowRunId: undefined,
+      completedTaskIds,
+      pendingTaskIds,
+      pendingIssues,
+      lastCheckpoint: {
+        taskId: resolvedTaskId,
+        issueKey: outcome.issueKey,
+        stage: "completed",
+        savedAt: now.toISOString()
+      },
       processedIssues: {
         ...current.processedIssues,
         [outcome.issueKey]: outcome
@@ -94,11 +193,7 @@ export class NightShiftStateStore {
   }
 
   setActiveWorkflowRunId(runId: string | undefined, now: Date = new Date()): NightShiftState {
-    const current = this.loadState();
-    if (!current) {
-      throw new Error("Cannot set active workflow run before a NightShift session is initialized.");
-    }
-
+    const current = this.requireState();
     const updated: NightShiftState = {
       ...current,
       lastCheckpointAt: now.toISOString(),
@@ -106,5 +201,13 @@ export class NightShiftStateStore {
     };
     this.saveState(updated);
     return updated;
+  }
+
+  private requireState(): NightShiftState {
+    const current = this.loadState();
+    if (!current) {
+      throw new Error("NightShiftStateStore: session is not initialized.");
+    }
+    return current;
   }
 }

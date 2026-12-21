@@ -9,6 +9,7 @@ import {
   outputStep,
   tool,
   toolStep,
+  workflowThreadState,
   type AgentWorkflowStreamEvent,
   type JsonObject
 } from "@future-agi/omega-core";
@@ -28,6 +29,7 @@ import type { FixPlan, IssueOutcomeRecord, PrioritizedIssue, SonarIssue } from "
 
 export interface NightShiftRunOptions {
   readonly config: SonarSweepConfig;
+  readonly resume?: boolean;
   readonly maxIterations?: number;
   readonly maxModelCalls?: number;
   readonly humanApprovalHandler?: (plan: FixPlan, issue: PrioritizedIssue) => Promise<boolean>;
@@ -40,6 +42,7 @@ export interface NightShiftRunOptions {
 
 export interface NightShiftRunSummary {
   readonly sessionId: string;
+  readonly resumed: boolean;
   readonly taskIds: readonly string[];
   readonly outcomes: readonly IssueOutcomeRecord[];
   readonly reportPath: string;
@@ -47,30 +50,40 @@ export interface NightShiftRunSummary {
   readonly stoppedReason: "completed" | "iteration_limit" | "model_budget" | "session_expired";
 }
 
+function ensureOmegaStoreKey(storageDir: string): void {
+  if (process.env.OMEGA_STORE_KEY) {
+    return;
+  }
+  mkdirSync(storageDir, { recursive: true });
+  const keyFile = path.join(storageDir, "omega-store.key");
+  if (existsSync(keyFile)) {
+    process.env.OMEGA_STORE_KEY = readFileSync(keyFile, "utf8").trim();
+  } else {
+    const generated = randomBytes(32).toString("base64");
+    writeFileSync(keyFile, generated, "utf8");
+    process.env.OMEGA_STORE_KEY = generated;
+  }
+}
+
 /**
  * Coordinates Sonar Scout, Fix Planner, and Tirion Worker inside an Omega
- * checkpointed AgentWorkflowRunner for crash-safe Night Shift execution.
+ * checkpointed workflow for crash-safe Night Shift execution and recovery.
  */
 export async function runNightShift(options: NightShiftRunOptions): Promise<NightShiftRunSummary> {
   const { config } = options;
-  if (!process.env.OMEGA_STORE_KEY) {
-    mkdirSync(config.storageDir, { recursive: true });
-    const keyFile = path.join(config.storageDir, "omega-store.key");
-    if (existsSync(keyFile)) {
-      process.env.OMEGA_STORE_KEY = readFileSync(keyFile, "utf8").trim();
-    } else {
-      const generated = randomBytes(32).toString("base64");
-      writeFileSync(keyFile, generated, "utf8");
-      process.env.OMEGA_STORE_KEY = generated;
-    }
-  }
+  ensureOmegaStoreKey(config.storageDir);
+
   const store = new NightShiftStateStore(config.storageDir);
+  const existingBeforeStart = store.loadState();
+  const isResuming = Boolean(options.resume && existingBeforeStart && existingBeforeStart.pendingIssues.length > 0);
   const state = store.loadOrCreateSession(config.sessionDurationMs);
   const logger = new RunLogger(config.runsDir, state.sessionId, config);
 
-  logger.info("orchestrator", `Started Night Shift session ${state.sessionId}`, {
+  logger.info("orchestrator", `${isResuming ? "Resuming" : "Started"} Night Shift session ${state.sessionId}`, {
     expiresAt: state.expiresAt,
-    targetRepo: config.targetRepo
+    targetRepo: config.targetRepo,
+    pendingCount: state.pendingIssues.length,
+    completedCount: state.completedTaskIds.length
   });
 
   const maxIterations = options.maxIterations ?? config.maxIssuesPerCycle;
@@ -87,29 +100,46 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
       }
     : undefined;
 
-  const processedKeys = new Set(Object.keys(state.processedIssues));
-  const scoutReport = await runSonarScout({
-    model: config.model,
-    sonarQubeUrl: config.sonarQubeUrl,
-    sonarQubeToken: config.sonarQubeToken,
-    sonarQubeProjectKey: config.sonarQubeProjectKey,
-    sonarQubeOrganization: config.sonarQubeOrganization,
-    processedIssueKeys: processedKeys,
-    fetchIssues: options.fetchIssues,
-    runModel: trackedRunModel
-  });
+  let issuesToProcess: readonly PrioritizedIssue[] = [];
+  let scoutSummary = "Resumed pending queue from last saved checkpoint.";
 
-  logger.info("scout", scoutReport.summary, {
-    totalFetched: scoutReport.totalFetched,
-    prioritizedCount: scoutReport.prioritizedIssues.length,
-    duplicateCount: scoutReport.duplicateKeys.length
-  });
+  if (isResuming && state.pendingIssues.length > 0) {
+    issuesToProcess = state.pendingIssues.filter((i) => !store.hasProcessedIssue(i.key));
+    logger.info("orchestrator", `Recovered ${issuesToProcess.length} pending issue(s) from checkpoint.`);
+  } else {
+    store.setStage("scouting");
+    const processedKeys = new Set(Object.keys(state.processedIssues));
+    const scoutReport = await runSonarScout({
+      model: config.model,
+      sonarQubeUrl: config.sonarQubeUrl,
+      sonarQubeToken: config.sonarQubeToken,
+      sonarQubeProjectKey: config.sonarQubeProjectKey,
+      sonarQubeOrganization: config.sonarQubeOrganization,
+      processedIssueKeys: processedKeys,
+      fetchIssues: options.fetchIssues,
+      runModel: trackedRunModel
+    });
+
+    scoutSummary = scoutReport.summary;
+    issuesToProcess = scoutReport.prioritizedIssues;
+    store.setPendingQueue(issuesToProcess);
+
+    for (const issue of issuesToProcess) {
+      store.saveAgentOutput(issue.key, { scoutRationale: issue.scoutRationale });
+    }
+
+    logger.info("scout", scoutReport.summary, {
+      totalFetched: scoutReport.totalFetched,
+      prioritizedCount: scoutReport.prioritizedIssues.length,
+      duplicateCount: scoutReport.duplicateKeys.length
+    });
+  }
 
   const outcomes: IssueOutcomeRecord[] = [];
   const taskIds: string[] = [];
   let stoppedReason: NightShiftRunSummary["stoppedReason"] = "completed";
 
-  for (const issue of scoutReport.prioritizedIssues) {
+  for (const issue of issuesToProcess) {
     if (Date.now() >= new Date(state.expiresAt).getTime()) {
       stoppedReason = "session_expired";
       logger.warn("orchestrator", "6-hour session window expired; stopping cleanly.");
@@ -148,7 +178,7 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
         testRunner: options.testRunner
       });
       outcomes.push(outcome);
-      store.recordIssueOutcome(outcome);
+      store.recordIssueOutcome(outcome, taskId);
       logger.info("orchestrator", `Completed task ${taskId} with status=${outcome.status}`, {
         issueKey: outcome.issueKey,
         branchName: outcome.branchName
@@ -165,30 +195,42 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
         processedAt: new Date().toISOString()
       };
       outcomes.push(failedOutcome);
-      store.recordIssueOutcome(failedOutcome);
+      store.recordIssueOutcome(failedOutcome, taskId);
       logger.error("orchestrator", `Task ${taskId} failed without crashing session: ${reason}`);
     }
   }
 
+  store.setStage("reporting");
   const finalState = store.loadState() ?? state;
   const reportPath = generateMorningReport({
     state: finalState,
     reportsDir: config.reportsDir,
     logFilePath: logger.logFilePath,
-    scoutSummary: scoutReport.summary,
+    scoutSummary,
     processedThisRun: outcomes
   });
+  store.setStage("completed");
 
   logger.info("report", `Morning report written to ${reportPath}`);
 
   return {
     sessionId: finalState.sessionId,
+    resumed: isResuming,
     taskIds,
     outcomes,
     reportPath,
     logFilePath: logger.logFilePath,
     stoppedReason
   };
+}
+
+/**
+ * Convenience entry point for `npm run resume` to recover an interrupted Night Shift session.
+ */
+export async function resumeNightShift(
+  options: Omit<NightShiftRunOptions, "resume">
+): Promise<NightShiftRunSummary> {
+  return runNightShift({ ...options, resume: true });
 }
 
 interface IssueWorkflowParams {
@@ -216,10 +258,18 @@ async function runIssueWorkflow(params: IssueWorkflowParams): Promise<IssueOutco
       required: ["issueKey"]
     },
     execute: async () => {
+      store.setStage("planning");
       const plan = await runFixPlanner(issue, {
         model: config.model,
         targetRepo: config.targetRepo,
         runModel: params.runModel
+      });
+      store.saveAgentOutput(issue.key, { plan });
+      store.recordCheckpoint({
+        taskId,
+        issueKey: issue.key,
+        stage: "planning",
+        savedAt: new Date().toISOString()
       });
       return plan as unknown as JsonObject;
     }
@@ -246,6 +296,7 @@ async function runIssueWorkflow(params: IssueWorkflowParams): Promise<IssueOutco
       additionalProperties: true
     },
     execute: async (input) => {
+      store.setStage("executing");
       const resolvedPlan = input as unknown as FixPlan;
 
       let humanApproved = false;
@@ -282,6 +333,8 @@ async function runIssueWorkflow(params: IssueWorkflowParams): Promise<IssueOutco
         testRunner: params.testRunner
       });
 
+      store.saveAgentOutput(issue.key, { workerResult });
+
       const outcome: IssueOutcomeRecord = {
         issueKey: issue.key,
         category: issue.category,
@@ -317,6 +370,11 @@ async function runIssueWorkflow(params: IssueWorkflowParams): Promise<IssueOutco
   const checkpointer = createWorkflowCheckpointer({
     store: store.workflowRunStore
   });
+
+  const existingThread = await workflowThreadState(checkpointer, taskId);
+  if (existingThread) {
+    logger.info("omega-workflow", `Found existing Omega checkpoint for ${taskId}; resuming thread.`);
+  }
 
   const runOutput = await app.runWorkflow(
     workflow,

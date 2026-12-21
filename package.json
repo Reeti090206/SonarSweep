@@ -8,6 +8,7 @@
     "build": "tsc",
     "test": "tsx --test tests/**/*.test.ts",
     "start": "tsx src/index.ts",
+    "resume": "tsx src/resume.ts",
     "demo": "tsx src/utils/demo-night-shift.ts",
     "check:gemini": "tsx src/utils/gemini-check.ts",
     "check:integrations": "tsx src/utils/check-integrations.ts"
