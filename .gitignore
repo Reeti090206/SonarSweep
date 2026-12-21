@@ -1,0 +1,19 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+
+# Environment & Secrets (NEVER commit real keys)
+.env
+.env.local
+.env.*.local
+
+# Runtime Logs, Checkpoints & Generated Reports
+runs/*
+!runs/.gitkeep
+reports/*
+!reports/.gitkeep
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+*.log
