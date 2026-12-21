@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import dotenv from "dotenv";
 import path from "node:path";
 
 export interface SonarSweepConfig {
@@ -20,43 +20,14 @@ export interface SonarSweepConfig {
 }
 
 const DEFAULT_SESSION_MS = 6 * 60 * 60 * 1000; // 6 hours
-const DEFAULT_MODEL = "google:gemini-3.5-flash-lite";
+const DEFAULT_MODEL = "google:gemini-2.5-flash";
 
 /**
- * Loads key=value pairs from a local .env file into process.env
+ * Loads key=value pairs from a local .env file into process.env using dotenv
  * without overwriting variables that are already set in the shell.
  */
 export function loadDotEnv(envPath: string = path.resolve(process.cwd(), ".env")): void {
-  if (!existsSync(envPath)) {
-    return;
-  }
-
-  const content = readFileSync(envPath, "utf8");
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) {
-      continue;
-    }
-
-    const eqIndex = line.indexOf("=");
-    if (eqIndex <= 0) {
-      continue;
-    }
-
-    const key = line.slice(0, eqIndex).trim();
-    let value = line.slice(eqIndex + 1).trim();
-
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-
-    if (process.env[key] === undefined) {
-      process.env[key] = value;
-    }
-  }
+  dotenv.config({ path: envPath, quiet: true });
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, name: string): number {

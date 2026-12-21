@@ -5,7 +5,7 @@ import { loadConfig, redactSecrets } from "../src/config.js";
 describe("SonarSweep configuration", () => {
   it("loads safe defaults including a 6-hour session window", () => {
     const config = loadConfig({});
-    assert.equal(config.model, "google:gemini-3.5-flash-lite");
+    assert.equal(config.model, "google:gemini-2.5-flash");
     assert.equal(config.sessionDurationMs, 6 * 60 * 60 * 1000);
     assert.equal(config.maxIssuesPerCycle, 5);
     assert.equal(config.tirionBin, "tirion");
