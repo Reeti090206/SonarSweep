@@ -19,11 +19,16 @@ export interface PrioritizedIssue extends SonarIssue {
   readonly scoutRationale: string;
 }
 
+export type RiskLevel = "low" | "medium" | "high";
+
 export interface FixPlan {
   readonly issueKey: string;
   readonly approved: boolean;
+  readonly requiresHumanApproval: boolean;
+  readonly riskLevel: RiskLevel;
   readonly rejectionReason?: string;
   readonly summary: string;
+  readonly rootCause: string;
   readonly targetFiles: readonly string[];
   readonly steps: readonly string[];
   readonly testCommand?: string;

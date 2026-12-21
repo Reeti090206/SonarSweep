@@ -1,38 +1,186 @@
+import { agent, runAgent, type DefineAgentOptions } from "@future-agi/omega-sdk";
+import { fetchSonarQubeIssues } from "../integrations/sonarqube.js";
+import type { IssueCategory, IssueSeverity, PrioritizedIssue, SonarIssue } from "../types.js";
 
-import { runAgent } from "@future-agi/omega-core";
+export type OmegaRunFn = (agentDef: ReturnType<typeof agent>, prompt: string) => Promise<string>;
 
-const MODEL = "google:gemini-3.5-flash-lite";
-
-const sonarScout = {
-  name: "Sonar Scout",
-  instructions: `
-    You are Sonar Scout, an intelligent software quality analyst.
-
-    Your responsibilities:
-    1. Understand software quality problems.
-    2. Identify possible bugs and code smells.
-    3. Explain why an issue matters.
-    4. Suggest safe improvements.
-    5. Never claim that you inspected real code unless it was provided.
-
-    Always give clear, beginner-friendly explanations.
-  `,
-  model: MODEL
+export const defaultOmegaRunFn: OmegaRunFn = async (agentDef, prompt) => {
+  const result = await runAgent(agentDef, prompt);
+  return typeof result.content === "string" ? result.content : JSON.stringify(result.content);
 };
 
-async function main() {
-  console.log("Starting Sonar Scout...");
-
-  const result = await runAgent(
-    sonarScout,
-    "Introduce yourself and explain how you will help the SonarSweep project."
-  );
-
-  console.log("\nSonar Scout response:\n");
-  console.log(result.content);
+export interface SonarScoutOptions {
+  readonly model: string;
+  readonly sonarQubeUrl: string;
+  readonly sonarQubeToken?: string;
+  readonly sonarQubeProjectKey?: string;
+  readonly sonarQubeOrganization?: string;
+  readonly processedIssueKeys?: ReadonlySet<string>;
+  readonly runModel?: OmegaRunFn;
+  readonly fetchIssues?: () => Promise<SonarIssue[]>;
 }
 
-main().catch((error) => {
-  console.error("Sonar Scout failed:", error);
-  process.exitCode = 1;
-});
+export interface SonarScoutReport {
+  readonly generatedAt: string;
+  readonly totalFetched: number;
+  readonly countsByCategory: Record<IssueCategory, number>;
+  readonly duplicateKeys: readonly string[];
+  readonly prioritizedIssues: readonly PrioritizedIssue[];
+  readonly summary: string;
+}
+
+const SEVERITY_WEIGHT: Record<IssueSeverity, number> = {
+  BLOCKER: 100,
+  CRITICAL: 80,
+  MAJOR: 50,
+  MINOR: 20,
+  INFO: 5
+};
+
+const CATEGORY_WEIGHT: Record<IssueCategory, number> = {
+  VULNERABILITY: 30,
+  BUG: 20,
+  CODE_SMELL: 10
+};
+
+export function createSonarScoutAgent(model: string) {
+  const options: DefineAgentOptions = {
+    name: "Sonar Scout",
+    model,
+    instructions: `
+      You are Sonar Scout, an autonomous code-quality triage specialist.
+      You receive SonarQube issues (BUG, VULNERABILITY, CODE_SMELL) and must:
+      1. Prioritize them by security/reliability impact.
+      2. Provide a concise rationale for each issue.
+      3. Return ONLY valid JSON with shape:
+      {
+        "summary": "short overview",
+        "rationales": { "<issueKey>": "one-sentence rationale" }
+      }
+      Never invent issues that were not provided.
+    `
+  };
+  return agent(options);
+}
+
+/**
+ * Deterministic categorization, deduplication, and base priority scoring.
+ */
+export function triageAndDeduplicateIssues(
+  issues: readonly SonarIssue[],
+  processedIssueKeys: ReadonlySet<string> = new Set()
+): {
+  uniqueIssues: PrioritizedIssue[];
+  duplicateKeys: string[];
+  countsByCategory: Record<IssueCategory, number>;
+} {
+  const countsByCategory: Record<IssueCategory, number> = {
+    BUG: 0,
+    VULNERABILITY: 0,
+    CODE_SMELL: 0
+  };
+
+  const seenSignatures = new Set<string>();
+  const duplicateKeys: string[] = [];
+  const uniqueIssues: PrioritizedIssue[] = [];
+
+  for (const issue of issues) {
+    countsByCategory[issue.category] += 1;
+
+    const signature = `${issue.rule}::${issue.filePath}::${issue.line ?? 0}`;
+    if (processedIssueKeys.has(issue.key) || seenSignatures.has(signature)) {
+      duplicateKeys.push(issue.key);
+      continue;
+    }
+
+    seenSignatures.add(signature);
+    const priorityScore = SEVERITY_WEIGHT[issue.severity] + CATEGORY_WEIGHT[issue.category];
+    uniqueIssues.push({
+      ...issue,
+      priorityScore,
+      scoutRationale: `${issue.severity} ${issue.category} in ${issue.filePath}: ${issue.message}`
+    });
+  }
+
+  uniqueIssues.sort((a, b) => b.priorityScore - a.priorityScore);
+  return { uniqueIssues, duplicateKeys, countsByCategory };
+}
+
+function parseScoutJson(raw: string): { summary?: string; rationales?: Record<string, string> } | undefined {
+  const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  try {
+    return JSON.parse(cleaned) as { summary?: string; rationales?: Record<string, string> };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Runs Agent 1 (Sonar Scout) to retrieve, categorize, deduplicate, and prioritize SonarQube issues.
+ */
+export async function runSonarScout(options: SonarScoutOptions): Promise<SonarScoutReport> {
+  const rawIssues = options.fetchIssues
+    ? await options.fetchIssues()
+    : await fetchSonarQubeIssues({
+        baseUrl: options.sonarQubeUrl,
+        token: options.sonarQubeToken,
+        projectKey: options.sonarQubeProjectKey,
+        organization: options.sonarQubeOrganization
+      });
+
+  const { uniqueIssues, duplicateKeys, countsByCategory } = triageAndDeduplicateIssues(
+    rawIssues,
+    options.processedIssueKeys
+  );
+
+  if (uniqueIssues.length === 0) {
+    return {
+      generatedAt: new Date().toISOString(),
+      totalFetched: rawIssues.length,
+      countsByCategory,
+      duplicateKeys,
+      prioritizedIssues: [],
+      summary: "No new actionable SonarQube issues found."
+    };
+  }
+
+  const scoutAgent = createSonarScoutAgent(options.model);
+  const runModel = options.runModel ?? defaultOmegaRunFn;
+
+  const prompt = [
+    "Analyze and prioritize these deduplicated SonarQube issues. Return ONLY valid JSON.",
+    JSON.stringify(
+      uniqueIssues.map((i) => ({
+        key: i.key,
+        category: i.category,
+        severity: i.severity,
+        rule: i.rule,
+        filePath: i.filePath,
+        line: i.line,
+        message: i.message,
+        priorityScore: i.priorityScore
+      })),
+      null,
+      2
+    )
+  ].join("\n\n");
+
+  const rawResponse = await runModel(scoutAgent, prompt);
+  const parsed = parseScoutJson(rawResponse);
+
+  const enrichedIssues: PrioritizedIssue[] = uniqueIssues.map((issue) => ({
+    ...issue,
+    scoutRationale: parsed?.rationales?.[issue.key] || issue.scoutRationale
+  }));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalFetched: rawIssues.length,
+    countsByCategory,
+    duplicateKeys,
+    prioritizedIssues: enrichedIssues,
+    summary:
+      parsed?.summary ||
+      `Triaged ${enrichedIssues.length} unique issues (${duplicateKeys.length} duplicates skipped).`
+  };
+}
