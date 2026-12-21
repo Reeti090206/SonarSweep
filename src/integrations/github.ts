@@ -1,4 +1,5 @@
 import { defaultGitRunner, type GitRunner } from "./git.js";
+import { trimTrailingSlashes } from "../utils/text.js";
 
 export interface GitHubClientOptions {
   readonly token?: string;
@@ -58,7 +59,7 @@ export async function getRepositoryInfo(
   fetchImpl: typeof fetch = fetch
 ): Promise<GitHubRepoInfo> {
   assertGitHubConfig(options);
-  const baseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
+  const baseUrl = trimTrailingSlashes(options.apiBaseUrl ?? "https://api.github.com");
   const url = `${baseUrl}/repos/${encodeURIComponent(options.owner)}/${encodeURIComponent(options.repo)}`;
 
   const response = await fetchImpl(url, {
@@ -126,7 +127,7 @@ export async function createPullRequest(
     throw new Error(`Refused to open PR from protected branch "${input.headBranch}".`);
   }
 
-  const baseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
+  const baseUrl = trimTrailingSlashes(options.apiBaseUrl ?? "https://api.github.com");
   const url = `${baseUrl}/repos/${encodeURIComponent(options.owner)}/${encodeURIComponent(options.repo)}/pulls`;
 
   const response = await fetchImpl(url, {

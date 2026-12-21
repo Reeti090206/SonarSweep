@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { agent, type DefineAgentOptions } from "@future-agi/omega-sdk";
+import { stripMarkdownCodeFence } from "../utils/text.js";
 import { defaultOmegaRunFn, type OmegaRunFn } from "./sonar-scout.js";
 import type { FixPlan, PrioritizedIssue, RiskLevel } from "../types.js";
 
@@ -64,7 +65,7 @@ interface RawPlannerJson {
 }
 
 function parsePlannerJson(raw: string): RawPlannerJson | undefined {
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const cleaned = stripMarkdownCodeFence(raw);
   try {
     return JSON.parse(cleaned) as RawPlannerJson;
   } catch {

@@ -1,5 +1,6 @@
 import { agent, runAgent, type DefineAgentOptions } from "@future-agi/omega-sdk";
 import { fetchSonarQubeIssues } from "../integrations/sonarqube.js";
+import { stripMarkdownCodeFence } from "../utils/text.js";
 import type { IssueCategory, IssueSeverity, PrioritizedIssue, SonarIssue } from "../types.js";
 
 export type OmegaRunFn = (agentDef: ReturnType<typeof agent>, prompt: string) => Promise<string>;
@@ -107,7 +108,7 @@ export function triageAndDeduplicateIssues(
 }
 
 function parseScoutJson(raw: string): { summary?: string; rationales?: Record<string, string> } | undefined {
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const cleaned = stripMarkdownCodeFence(raw);
   try {
     return JSON.parse(cleaned) as { summary?: string; rationales?: Record<string, string> };
   } catch {

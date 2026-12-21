@@ -19,11 +19,12 @@ export const defaultGitRunner: GitRunner = async (args, cwd) => {
  * Sanitizes a SonarQube issue key into a valid Git branch name.
  */
 export function makeIssueBranchName(issueKey: string): string {
-  const slug = issueKey
+  let slug = issueKey
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
+    .replace(/[^a-z0-9._-]+/g, "-");
+  while (slug.startsWith("-")) slug = slug.slice(1);
+  while (slug.endsWith("-")) slug = slug.slice(0, -1);
+  slug = slug.slice(0, 60);
   return `sonarsweep/${slug || "issue"}`;
 }
 

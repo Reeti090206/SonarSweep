@@ -1,6 +1,7 @@
 # Dependencies & Build Output
 node_modules/
 dist/
+coverage/
 
 # Environment & Secrets (NEVER commit real keys)
 .env

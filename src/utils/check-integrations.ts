@@ -55,4 +55,7 @@ async function main(): Promise<void> {
   }
 }
 
-main();
+main().catch((error) => {
+  console.error("Integration check failed:", error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});

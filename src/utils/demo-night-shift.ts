@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig, loadDotEnv } from "../config.js";
+import { defaultGitRunner } from "../integrations/git.js";
 import { runNightShift } from "../orchestrator/night-shift.js";
 import type { SonarIssue } from "../types.js";
 
@@ -35,12 +35,17 @@ async function main(): Promise<void> {
       "export function divide(a: number, b: number): number {\n  return a / b;\n}\n"
     );
 
-    execFileSync("git", ["init"], { cwd: repoDir });
-    execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.email", "demo@sonarsweep.local"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.name", "SonarSweep Demo"], { cwd: repoDir });
-    execFileSync("git", ["add", "."], { cwd: repoDir });
-    execFileSync("git", ["commit", "-m", "Initial sample repo"], { cwd: repoDir });
+    const gitSteps: readonly (readonly string[])[] = [
+      ["init"],
+      ["branch", "-M", "main"],
+      ["config", "user.email", "demo@sonarsweep.local"],
+      ["config", "user.name", "SonarSweep Demo"],
+      ["add", "."],
+      ["commit", "-m", "Initial sample repo"]
+    ];
+    for (const args of gitSteps) {
+      await defaultGitRunner(args, repoDir);
+    }
 
     const sampleIssues: SonarIssue[] = [
       {

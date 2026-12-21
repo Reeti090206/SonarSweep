@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import path from "node:path";
+import { trimTrailingSlashes } from "./utils/text.js";
 
 export interface SonarSweepConfig {
   readonly model: string;
@@ -57,7 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
   return {
     model: env.OMEGA_MODEL?.trim() || DEFAULT_MODEL,
     geminiApiKey: env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || undefined,
-    sonarQubeUrl: (env.SONARQUBE_URL?.trim() || "http://localhost:9000").replace(/\/+$/, ""),
+    sonarQubeUrl: trimTrailingSlashes(env.SONARQUBE_URL?.trim() || "http://localhost:9000"),
     sonarQubeToken: env.SONARQUBE_TOKEN?.trim() || undefined,
     sonarQubeProjectKey: env.SONARQUBE_PROJECT_KEY?.trim() || undefined,
     sonarQubeOrganization: env.SONARQUBE_ORGANIZATION?.trim() || undefined,

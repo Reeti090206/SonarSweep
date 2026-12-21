@@ -33,4 +33,7 @@ export async function runGeminiConnectivityCheck(): Promise<void> {
   }
 }
 
-runGeminiConnectivityCheck();
+runGeminiConnectivityCheck().catch((error) => {
+  console.error("Gemini connectivity check failed:", error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});
