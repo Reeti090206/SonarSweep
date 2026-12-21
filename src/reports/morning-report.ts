@@ -2,25 +2,59 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { IssueOutcomeRecord, NightShiftState } from "../types.js";
 
+export interface MorningReportMetrics {
+  readonly issuesDiscovered: number;
+  readonly issuesAnalysed: number;
+  readonly fixesProposed: number;
+  readonly fixesCompleted: number;
+  readonly testsPassed: number;
+  readonly testsFailed: number;
+  readonly pendingHumanApprovals: number;
+  readonly recoveryEvents: number;
+  readonly totalExecutionTimeMs: number;
+}
+
 export interface MorningReportInput {
   readonly state: NightShiftState;
   readonly reportsDir: string;
   readonly logFilePath: string;
   readonly scoutSummary: string;
   readonly processedThisRun: readonly IssueOutcomeRecord[];
+  readonly metrics?: Partial<MorningReportMetrics>;
 }
 
 /**
- * Generates a Markdown Morning Report in reports/ summarizing what the Night Crew did.
+ * Generates a comprehensive Markdown Morning Report in reports/.
  */
 export function generateMorningReport(input: MorningReportInput): string {
   mkdirSync(input.reportsDir, { recursive: true });
   const safeSession = input.state.sessionId.replace(/[^a-zA-Z0-9._-]/g, "_");
   const reportPath = path.join(input.reportsDir, `${safeSession}-morning-report.md`);
 
+  const allOutcomes = Object.values(input.state.processedIssues);
   const fixed = input.processedThisRun.filter((r) => r.status === "fixed");
   const rejected = input.processedThisRun.filter((r) => r.status === "rejected");
   const failed = input.processedThisRun.filter((r) => r.status === "failed");
+
+  const totalTimeMs =
+    input.metrics?.totalExecutionTimeMs ??
+    Math.max(0, Date.now() - new Date(input.state.startedAt).getTime());
+
+  const metrics: MorningReportMetrics = {
+    issuesDiscovered: input.metrics?.issuesDiscovered ?? allOutcomes.length + input.state.pendingIssues.length,
+    issuesAnalysed: input.metrics?.issuesAnalysed ?? Object.keys(input.state.agentOutputs).length,
+    fixesProposed:
+      input.metrics?.fixesProposed ??
+      Object.values(input.state.agentOutputs).filter((o) => Boolean(o.plan && o.plan.steps.length > 0)).length,
+    fixesCompleted: input.metrics?.fixesCompleted ?? allOutcomes.filter((r) => r.status === "fixed").length,
+    testsPassed: input.metrics?.testsPassed ?? allOutcomes.filter((r) => r.testsPassed === true).length,
+    testsFailed: input.metrics?.testsFailed ?? allOutcomes.filter((r) => r.testsPassed === false).length,
+    pendingHumanApprovals:
+      input.metrics?.pendingHumanApprovals ??
+      allOutcomes.filter((r) => r.status === "rejected" && r.reason.toLowerCase().includes("approval")).length,
+    recoveryEvents: input.metrics?.recoveryEvents ?? 0,
+    totalExecutionTimeMs: totalTimeMs
+  };
 
   const lines: string[] = [
     `# SonarSweep Morning Report`,
@@ -28,15 +62,22 @@ export function generateMorningReport(input: MorningReportInput): string {
     `- **Session ID:** \`${input.state.sessionId}\``,
     `- **Started:** ${input.state.startedAt}`,
     `- **Session Expires:** ${input.state.expiresAt}`,
+    `- **Current Stage:** \`${input.state.currentStage}\``,
+    `- **Total Execution Time:** ${(metrics.totalExecutionTimeMs / 1000).toFixed(2)}s`,
     `- **Run Log:** \`${input.logFilePath}\``,
+    ``,
+    `## Session Metrics`,
+    `- **Issues discovered:** ${metrics.issuesDiscovered}`,
+    `- **Issues analysed:** ${metrics.issuesAnalysed}`,
+    `- **Fixes proposed:** ${metrics.fixesProposed}`,
+    `- **Fixes completed:** ${metrics.fixesCompleted}`,
+    `- **Tests passed:** ${metrics.testsPassed}`,
+    `- **Tests failed:** ${metrics.testsFailed}`,
+    `- **Pending human approvals:** ${metrics.pendingHumanApprovals}`,
+    `- **Recovery events:** ${metrics.recoveryEvents}`,
     ``,
     `## Scout Summary`,
     `${input.scoutSummary}`,
-    ``,
-    `## Outcomes This Run`,
-    `- **Fixed on separate branches (ready for review):** ${fixed.length}`,
-    `- **Rejected / Awaiting human approval:** ${rejected.length}`,
-    `- **Failed:** ${failed.length}`,
     ``
   ];
 
@@ -51,7 +92,7 @@ export function generateMorningReport(input: MorningReportInput): string {
   }
 
   if (rejected.length > 0) {
-    lines.push(`## Rejected or Requiring Human Approval`);
+    lines.push(`## Rejected or Pending Human Approval`);
     for (const item of rejected) {
       lines.push(`- **${item.issueKey}** (${item.severity} ${item.category}) in \`${item.filePath}\`: ${item.reason}`);
     }

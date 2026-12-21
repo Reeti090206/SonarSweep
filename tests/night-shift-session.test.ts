@@ -1,0 +1,145 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { loadConfig } from "../src/config.js";
+import { requestNightShiftStop, runNightShiftSession } from "../src/orchestrator/night-shift.js";
+import type { SonarIssue } from "../src/types.js";
+
+describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
+  it("runs scheduled cycles, retries transient failures, stops gracefully, and writes full logs + report", async () => {
+    const tempWorkspace = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-session-"));
+    const repoDir = path.join(tempWorkspace, "repo");
+    const runsDir = path.join(tempWorkspace, "runs");
+    const reportsDir = path.join(tempWorkspace, "reports");
+
+    try {
+      mkdirSync(path.join(repoDir, "src"), { recursive: true });
+      writeFileSync(path.join(repoDir, "src", "service.ts"), "export const ok = true;\n");
+
+      const baseConfig = loadConfig({
+        SONARSWEEP_TARGET_REPO: repoDir,
+        SONARSWEEP_SESSION_MS: "5000",
+        SONARSWEEP_POLL_INTERVAL_MS: "30",
+        SONARSWEEP_MAX_RETRIES: "2"
+      });
+      const config = {
+        ...baseConfig,
+        runsDir,
+        reportsDir,
+        storageDir: path.join(runsDir, "state")
+      };
+
+      const issues: SonarIssue[] = [
+        {
+          key: "NS-1",
+          rule: "typescript:S100",
+          category: "BUG",
+          severity: "MAJOR",
+          message: "Transient test issue",
+          filePath: "src/service.ts",
+          line: 1,
+          status: "OPEN"
+        }
+      ];
+
+      let tirionAttempts = 0;
+      let cycleSeen = 0;
+
+      const summary = await runNightShiftSession({
+        config,
+        pollIntervalMs: 25,
+        maxCycles: 3,
+        fetchIssues: async () => {
+          cycleSeen += 1;
+          if (cycleSeen === 2) {
+            requestNightShiftStop(config.storageDir);
+          }
+          return issues;
+        },
+        runModel: async (agentDef) => {
+          if (agentDef.spec.name === "Sonar Scout") {
+            return JSON.stringify({
+              summary: "1 issue triaged",
+              rationales: { "NS-1": "Fixable bug" }
+            });
+          }
+          return JSON.stringify({
+            rootCause: "Minor bug",
+            summary: "Fix service.ts",
+            riskLevel: "low",
+            safeToAutomate: true,
+            steps: ["Update src/service.ts"],
+            testCommand: "npm test"
+          });
+        },
+        gitRunner: async (args) => {
+          if (args[0] === "rev-parse") return { stdout: "main", stderr: "" };
+          if (args[0] === "status") return { stdout: "M src/service.ts", stderr: "" };
+          if (args[0] === "diff") return { stdout: "src/service.ts | 1 +", stderr: "" };
+          return { stdout: "", stderr: "" };
+        },
+        tirionExecutor: async () => {
+          tirionAttempts += 1;
+          if (tirionAttempts === 1) {
+            // Transient failure on first attempt -> should retry and succeed on second attempt!
+            return {
+              sessionId: "sub-fail-1",
+              exitCode: 75,
+              stdout: "",
+              stderr: "Transient connection error",
+              status: "failed"
+            };
+          }
+          return {
+            sessionId: "sub-ok-2",
+            exitCode: 0,
+            stdout: "Applied fix",
+            stderr: "",
+            status: "succeeded"
+          };
+        },
+        testRunner: async () => ({ passed: true, output: "ok" })
+      });
+
+      assert.equal(summary.stoppedReason, "graceful_stop");
+      assert.equal(summary.cyclesExecuted, 2);
+      assert.equal(summary.totalOutcomes.length, 1);
+      assert.equal(summary.totalOutcomes[0].status, "fixed");
+
+      assert.equal(existsSync(summary.logFilePath), true);
+      const logLines = readFileSync(summary.logFilePath, "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      assert.ok(logLines.length >= 3);
+      for (const entry of logLines) {
+        assert.ok(entry.sessionId);
+        assert.ok(entry.timestamp);
+        assert.ok(entry.agentName);
+        assert.ok(entry.taskId);
+        assert.ok(entry.stage);
+        assert.ok(entry.status);
+      }
+
+      assert.equal(existsSync(summary.reportPath), true);
+      const report = readFileSync(summary.reportPath, "utf8");
+      for (const heading of [
+        "Issues discovered:",
+        "Issues analysed:",
+        "Fixes proposed:",
+        "Fixes completed:",
+        "Tests passed:",
+        "Tests failed:",
+        "Pending human approvals:",
+        "Recovery events:",
+        "Total Execution Time:"
+      ]) {
+        assert.ok(report.includes(heading), `Expected report to include ${heading}`);
+      }
+    } finally {
+      rmSync(tempWorkspace, { recursive: true, force: true });
+    }
+  });
+});

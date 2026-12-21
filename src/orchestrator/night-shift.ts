@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   createOmega,
@@ -32,12 +32,29 @@ export interface NightShiftRunOptions {
   readonly resume?: boolean;
   readonly maxIterations?: number;
   readonly maxModelCalls?: number;
+  readonly maxRetries?: number;
   readonly humanApprovalHandler?: (plan: FixPlan, issue: PrioritizedIssue) => Promise<boolean>;
   readonly fetchIssues?: () => Promise<SonarIssue[]>;
   readonly runModel?: OmegaRunFn;
   readonly gitRunner?: GitRunner;
   readonly tirionExecutor?: TirionExecutor;
   readonly testRunner?: TestCommandRunner;
+}
+
+export interface NightShiftSessionOptions extends NightShiftRunOptions {
+  readonly pollIntervalMs?: number;
+  readonly maxCycles?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface NightShiftSessionSummary {
+  readonly sessionId: string;
+  readonly cyclesExecuted: number;
+  readonly totalOutcomes: readonly IssueOutcomeRecord[];
+  readonly recoveryEvents: number;
+  readonly reportPath: string;
+  readonly logFilePath: string;
+  readonly stoppedReason: "session_expired" | "graceful_stop" | "max_cycles";
 }
 
 export interface NightShiftRunSummary {
@@ -165,23 +182,66 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
     logger.info("orchestrator", `Starting task ${taskId} for ${issue.key}`);
 
     try {
-      const outcome = await runIssueWorkflow({
-        taskId,
-        issue,
-        config,
-        store,
-        logger,
-        runModel: trackedRunModel,
-        humanApprovalHandler: options.humanApprovalHandler,
-        gitRunner: options.gitRunner,
-        tirionExecutor: options.tirionExecutor,
-        testRunner: options.testRunner
-      });
+      const maxRetries = options.maxRetries ?? config.maxRetries;
+      let attempt = 0;
+      let outcome: IssueOutcomeRecord | undefined;
+      let lastError: unknown;
+
+      while (attempt <= maxRetries) {
+        attempt += 1;
+        try {
+          outcome = await runIssueWorkflow({
+            taskId,
+            issue,
+            config,
+            store,
+            logger,
+            runModel: trackedRunModel,
+            humanApprovalHandler: options.humanApprovalHandler,
+            gitRunner: options.gitRunner,
+            tirionExecutor: options.tirionExecutor,
+            testRunner: options.testRunner
+          });
+          if (outcome.status === "failed" && attempt <= maxRetries) {
+            logger.warn("orchestrator", `Retrying failed task ${taskId} (attempt ${attempt}/${maxRetries})`, {
+              agentName: "orchestrator",
+              taskId,
+              stage: "executing",
+              status: "running",
+              error: outcome.reason
+            });
+            continue;
+          }
+          break;
+        } catch (err) {
+          lastError = err;
+          if (attempt <= maxRetries) {
+            logger.warn("orchestrator", `Retrying task ${taskId} (attempt ${attempt}/${maxRetries})`, {
+              agentName: "orchestrator",
+              taskId,
+              stage: "executing",
+              status: "running",
+              error: err instanceof Error ? err.message : String(err)
+            });
+          }
+        }
+      }
+
+      if (!outcome) {
+        throw lastError instanceof Error ? lastError : new Error(String(lastError));
+      }
+
       outcomes.push(outcome);
       store.recordIssueOutcome(outcome, taskId);
       logger.info("orchestrator", `Completed task ${taskId} with status=${outcome.status}`, {
-        issueKey: outcome.issueKey,
-        branchName: outcome.branchName
+        agentName: "orchestrator",
+        taskId,
+        stage: "completed",
+        status: outcome.status === "failed" ? "failed" : "succeeded",
+        data: {
+          issueKey: outcome.issueKey,
+          branchName: outcome.branchName
+        }
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -196,7 +256,13 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
       };
       outcomes.push(failedOutcome);
       store.recordIssueOutcome(failedOutcome, taskId);
-      logger.error("orchestrator", `Task ${taskId} failed without crashing session: ${reason}`);
+      logger.error("orchestrator", `Task ${taskId} failed without crashing session: ${reason}`, {
+        agentName: "orchestrator",
+        taskId,
+        stage: "executing",
+        status: "failed",
+        error: reason
+      });
     }
   }
 
@@ -231,6 +297,155 @@ export async function resumeNightShift(
   options: Omit<NightShiftRunOptions, "resume">
 ): Promise<NightShiftRunSummary> {
   return runNightShift({ ...options, resume: true });
+}
+
+export function getStopSignalPath(storageDir: string): string {
+  return path.join(storageDir, "stop.signal");
+}
+
+export function requestNightShiftStop(storageDir: string): string {
+  mkdirSync(storageDir, { recursive: true });
+  const signalPath = getStopSignalPath(storageDir);
+  writeFileSync(signalPath, new Date().toISOString(), "utf8");
+  return signalPath;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Runs a continuous, scheduled Night Shift autonomous session (up to 6 hours by default)
+ * with continuous issue monitoring, automatic recovery, retry policies, and graceful shutdown.
+ */
+export async function runNightShiftSession(
+  options: NightShiftSessionOptions
+): Promise<NightShiftSessionSummary> {
+  const { config } = options;
+  ensureOmegaStoreKey(config.storageDir);
+
+  const stopSignalPath = getStopSignalPath(config.storageDir);
+  if (existsSync(stopSignalPath)) {
+    rmSync(stopSignalPath, { force: true });
+  }
+
+  const sessionStartMs = Date.now();
+  const store = new NightShiftStateStore(config.storageDir);
+  const initialState = store.loadOrCreateSession(config.sessionDurationMs);
+  const logger = new RunLogger(config.runsDir, initialState.sessionId, config);
+  const pollIntervalMs = options.pollIntervalMs ?? config.pollIntervalMs;
+
+  let cyclesExecuted = 0;
+  let recoveryEvents = initialState.pendingIssues.length > 0 ? 1 : 0;
+  const totalOutcomes: IssueOutcomeRecord[] = [];
+  let lastSummary: NightShiftRunSummary | undefined;
+  let stoppedReason: NightShiftSessionSummary["stoppedReason"] = "session_expired";
+
+  logger.info("orchestrator", `Starting autonomous Night Shift session ${initialState.sessionId}`, {
+    agentName: "orchestrator",
+    taskId: "session",
+    stage: "startup",
+    status: "started",
+    data: {
+      sessionDurationMs: config.sessionDurationMs,
+      pollIntervalMs,
+      maxConcurrency: config.maxConcurrency
+    }
+  });
+
+  while (true) {
+    if (options.signal?.aborted || existsSync(stopSignalPath)) {
+      stoppedReason = "graceful_stop";
+      logger.info("orchestrator", "Graceful stop signal detected; ending Night Shift session.", {
+        agentName: "orchestrator",
+        taskId: "session",
+        stage: "shutdown",
+        status: "stopped"
+      });
+      break;
+    }
+
+    const currentState = store.loadState() ?? initialState;
+    if (Date.now() >= new Date(currentState.expiresAt).getTime()) {
+      stoppedReason = "session_expired";
+      break;
+    }
+
+    if (options.maxCycles !== undefined && cyclesExecuted >= options.maxCycles) {
+      stoppedReason = "max_cycles";
+      break;
+    }
+
+    cyclesExecuted += 1;
+    const shouldResume = cyclesExecuted === 1 && currentState.pendingIssues.length > 0;
+    if (shouldResume) {
+      recoveryEvents += 1;
+    }
+
+    lastSummary = await runNightShift({
+      ...options,
+      resume: shouldResume
+    });
+    totalOutcomes.push(...lastSummary.outcomes);
+
+    if (options.signal?.aborted || existsSync(stopSignalPath)) {
+      stoppedReason = "graceful_stop";
+      break;
+    }
+    if (options.maxCycles !== undefined && cyclesExecuted >= options.maxCycles) {
+      stoppedReason = "max_cycles";
+      break;
+    }
+
+    const refreshedState = store.loadState() ?? currentState;
+    const remainingMs = new Date(refreshedState.expiresAt).getTime() - Date.now();
+    if (remainingMs <= 0) {
+      stoppedReason = "session_expired";
+      break;
+    }
+
+    await sleepWithAbort(Math.min(pollIntervalMs, remainingMs), options.signal);
+  }
+
+  if (existsSync(stopSignalPath)) {
+    rmSync(stopSignalPath, { force: true });
+  }
+
+  const finalState = store.loadState() ?? initialState;
+  const reportPath = generateMorningReport({
+    state: finalState,
+    reportsDir: config.reportsDir,
+    logFilePath: logger.logFilePath,
+    scoutSummary: `Completed ${cyclesExecuted} Night Shift monitoring cycle(s) (${stoppedReason}).`,
+    processedThisRun: totalOutcomes,
+    metrics: {
+      recoveryEvents,
+      totalExecutionTimeMs: Date.now() - sessionStartMs
+    }
+  });
+
+  return {
+    sessionId: finalState.sessionId,
+    cyclesExecuted,
+    totalOutcomes,
+    recoveryEvents,
+    reportPath,
+    logFilePath: logger.logFilePath,
+    stoppedReason
+  };
 }
 
 interface IssueWorkflowParams {

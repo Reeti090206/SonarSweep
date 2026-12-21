@@ -16,6 +16,9 @@ export interface SonarSweepConfig {
   readonly tirionBin: string;
   readonly tirionTimeoutSeconds: number;
   readonly sessionDurationMs: number;
+  readonly pollIntervalMs: number;
+  readonly maxRetries: number;
+  readonly maxConcurrency: number;
   readonly maxIssuesPerCycle: number;
   readonly runsDir: string;
   readonly reportsDir: string;
@@ -66,6 +69,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
     tirionBin: env.TIRION_BIN?.trim() || "tirion",
     tirionTimeoutSeconds: parsePositiveInt(env.TIRION_TIMEOUT_SECONDS, 300, "TIRION_TIMEOUT_SECONDS"),
     sessionDurationMs: parsePositiveInt(env.SONARSWEEP_SESSION_MS, DEFAULT_SESSION_MS, "SONARSWEEP_SESSION_MS"),
+    pollIntervalMs: parsePositiveInt(env.SONARSWEEP_POLL_INTERVAL_MS, 5 * 60 * 1000, "SONARSWEEP_POLL_INTERVAL_MS"),
+    maxRetries: parsePositiveInt(env.SONARSWEEP_MAX_RETRIES, 2, "SONARSWEEP_MAX_RETRIES"),
+    maxConcurrency: parsePositiveInt(env.SONARSWEEP_MAX_CONCURRENCY, 1, "SONARSWEEP_MAX_CONCURRENCY"),
     maxIssuesPerCycle: parsePositiveInt(env.SONARSWEEP_MAX_ISSUES_PER_CYCLE, 5, "SONARSWEEP_MAX_ISSUES_PER_CYCLE"),
     runsDir: path.resolve(cwd, "runs"),
     reportsDir: path.resolve(cwd, "reports"),

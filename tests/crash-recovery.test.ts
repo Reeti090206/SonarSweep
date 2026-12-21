@@ -72,6 +72,7 @@ describe("Phase 6: Crash-safe execution and recovery", () => {
         () =>
           runNightShift({
             config,
+            maxRetries: 0,
             fetchIssues: async () => issues,
             runModel: async (agentDef, prompt) => {
               if (agentDef.spec.name === "Sonar Scout") {
