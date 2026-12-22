@@ -22,6 +22,16 @@ describe("SonarSweep configuration", () => {
       () => loadConfig({ RUN_DURATION_MINUTES: "0" }),
       /RUN_DURATION_MINUTES must be a positive integer/
     );
+
+    const compFlag = loadConfig({ COMPETITION_MODE: "true" });
+    assert.equal(compFlag.competitionMode, true);
+    assert.equal(compFlag.runDurationMinutes, null);
+    assert.equal(compFlag.sessionDurationMs, null);
+
+    const compUnlimited = loadConfig({ RUN_DURATION_MINUTES: "unlimited" });
+    assert.equal(compUnlimited.competitionMode, true);
+    assert.equal(compUnlimited.runDurationMinutes, null);
+    assert.equal(compUnlimited.sessionDurationMs, null);
   });
 
   it("rejects invalid numeric values", () => {

@@ -181,7 +181,7 @@ describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
       assert.ok(summary.endedAt);
 
       const logText = readFileSync(summary.logFilePath, "utf8");
-      assert.ok(logText.includes("configured duration:"));
+      assert.ok(logText.includes("mode: testing/1 min"));
       assert.ok(logText.includes("Start:"));
       assert.ok(logText.includes("End:"));
 
@@ -194,6 +194,52 @@ describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
       });
       assert.equal(resumed.stoppedReason, "already_completed");
       assert.equal(resumed.outcomes.length, 0);
+    } finally {
+      rmSync(tempWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it("runs unlimited competition mode continuously across cycles until manual stop without faking 6h", async () => {
+    const tempWorkspace = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-comp-"));
+    const repoDir = path.join(tempWorkspace, "repo");
+    const runsDir = path.join(tempWorkspace, "runs");
+    const reportsDir = path.join(tempWorkspace, "reports");
+
+    try {
+      mkdirSync(path.join(repoDir, "src"), { recursive: true });
+      writeFileSync(path.join(repoDir, "src", "service.ts"), "export const ok = true;\n");
+
+      const baseConfig = loadConfig({
+        COMPETITION_MODE: "true",
+        SONARSWEEP_TARGET_REPO: repoDir,
+        SONARSWEEP_POLL_INTERVAL_MS: "20"
+      });
+      const config = {
+        ...baseConfig,
+        runsDir,
+        reportsDir,
+        storageDir: path.join(runsDir, "state")
+      };
+
+      let cycles = 0;
+      const summary = await runNightShiftSession({
+        config,
+        pollIntervalMs: 20,
+        fetchIssues: async () => {
+          cycles += 1;
+          if (cycles === 3) {
+            requestNightShiftStop(config.storageDir);
+          }
+          return [];
+        },
+        runModel: async () => JSON.stringify({ summary: "No issues", rationales: {} })
+      });
+
+      assert.equal(summary.executionMode, "competition");
+      assert.equal(summary.configuredDurationMinutes, null);
+      assert.equal(summary.stoppedReason, "graceful_stop");
+      assert.equal(summary.cyclesExecuted, 3);
+      assert.equal(summary.reachedSixHours, false);
     } finally {
       rmSync(tempWorkspace, { recursive: true, force: true });
     }

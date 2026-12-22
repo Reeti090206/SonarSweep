@@ -39,6 +39,8 @@ export function generateMorningReport(input: MorningReportInput): string {
   const totalTimeMs =
     input.metrics?.totalExecutionTimeMs ??
     Math.max(0, Date.now() - new Date(input.state.startedAt).getTime());
+  const reachedSixHours = totalTimeMs >= 6 * 60 * 60 * 1000;
+  const modeLabel = input.state.competitionMode ? "competition (unlimited)" : "testing (timed)";
 
   const metrics: MorningReportMetrics = {
     issuesDiscovered: input.metrics?.issuesDiscovered ?? allOutcomes.length + input.state.pendingIssues.length,
@@ -60,10 +62,12 @@ export function generateMorningReport(input: MorningReportInput): string {
     `# SonarSweep Morning Report`,
     ``,
     `- **Session ID:** \`${input.state.sessionId}\``,
+    `- **Execution Mode:** ${modeLabel}`,
     `- **Started:** ${input.state.startedAt}`,
-    `- **Session Expires:** ${input.state.expiresAt}`,
+    `- **Session Expires:** ${input.state.expiresAt ?? "unlimited (manual stop)"}`,
     `- **Current Stage:** \`${input.state.currentStage}\``,
     `- **Total Execution Time:** ${(metrics.totalExecutionTimeMs / 1000).toFixed(2)}s`,
+    `- **Six-Hour Threshold Reached:** ${reachedSixHours ? "yes" : "no"}`,
     `- **Run Log:** \`${input.logFilePath}\``,
     ``,
     `## Session Metrics`,

@@ -2,6 +2,15 @@ import { loadConfig, loadDotEnv, validateStartupCredentials } from "./config.js"
 import { runNightShiftSession } from "./orchestrator/night-shift.js";
 
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--competition")) {
+    process.env.COMPETITION_MODE = "true";
+  }
+  const durIdx = argv.indexOf("--duration");
+  if (durIdx !== -1 && argv[durIdx + 1]) {
+    process.env.RUN_DURATION_MINUTES = argv[durIdx + 1];
+  }
+
   loadDotEnv();
   const config = loadConfig();
   validateStartupCredentials(config);
@@ -17,7 +26,7 @@ async function main(): Promise<void> {
 
   console.log("Starting SonarSweep Autonomous Night Shift...");
   console.log(
-    `Configured duration: ${config.runDurationMinutes} minute(s) | Poll interval: ${(config.pollIntervalMs / 1000).toFixed(0)}s | Shutdown timeout: ${(config.shutdownTimeoutMs / 1000).toFixed(0)}s`
+    `Mode: ${config.competitionMode ? "COMPETITION (unlimited, no 6h auto-stop)" : `TESTING (${config.runDurationMinutes} minute(s))`} | Poll interval: ${(config.pollIntervalMs / 1000).toFixed(0)}s | Shutdown timeout: ${(config.shutdownTimeoutMs / 1000).toFixed(0)}s`
   );
   console.log("Press Ctrl+C or run `npm run stop` in another terminal for graceful shutdown.");
 
@@ -28,7 +37,9 @@ async function main(): Promise<void> {
 
   console.log("\nNight Shift Session Ended.");
   console.log(`Session ID: ${summary.sessionId}`);
-  console.log(`Configured duration: ${summary.configuredDurationMinutes} minute(s)`);
+  console.log(`Execution mode: ${summary.executionMode}`);
+  console.log(`Configured duration: ${summary.configuredDurationMinutes ?? "unlimited"} minute(s)`);
+  console.log(`Elapsed: ${(summary.elapsedMs / 1000).toFixed(2)}s (6h reached: ${summary.reachedSixHours})`);
   console.log(`Started: ${summary.startedAt}`);
   console.log(`Ended: ${summary.endedAt}`);
   console.log(`Cycles executed: ${summary.cyclesExecuted}`);

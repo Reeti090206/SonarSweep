@@ -34,6 +34,8 @@ export interface MultiRepoRunOptions {
   readonly resume?: boolean;
   readonly retryFailedOnly?: boolean;
   readonly maxConcurrency?: number;
+  readonly maxCycles?: number;
+  readonly pollIntervalMs?: number;
   readonly multiRepoBaseDir?: string;
   readonly signal?: AbortSignal;
   readonly fetchIssuesForRepo?: (repo: RepoScanTarget) => Promise<SonarIssue[]>;
@@ -112,7 +114,10 @@ export async function runMultiRepoNightShift(
   let recoveryEvents = state?.recoveryEvents ?? 0;
 
   if (!state) {
-    const expiresAt = new Date(now.getTime() + config.sessionDurationMs).toISOString();
+    const expiresAt =
+      !config.competitionMode && config.sessionDurationMs !== null
+        ? new Date(now.getTime() + config.sessionDurationMs).toISOString()
+        : undefined;
     const repoStatuses: Record<string, MultiRepoRunState["repoStatuses"][string]> = {};
     for (const r of options.repos) {
       repoStatuses[r.fullName] = "pending";
@@ -120,8 +125,10 @@ export async function runMultiRepoNightShift(
     state = {
       runId,
       startedAt: now.toISOString(),
-      expiresAt,
+      ...(expiresAt ? { expiresAt } : {}),
+      ...(config.competitionMode ? { competitionMode: true } : {}),
       configuredDurationMinutes: config.runDurationMinutes,
+      cyclesExecuted: 0,
       status: "running",
       selectedRepos: options.repos,
       completedRepos: [],
@@ -184,7 +191,6 @@ export async function runMultiRepoNightShift(
   );
 
   const concurrency = Math.max(1, options.maxConcurrency ?? config.maxConcurrency);
-  let cursor = 0;
 
   const processSingleRepo = async (target: RepoScanTarget): Promise<void> => {
     const repoSlug = toRepoReportSlug(target.fullName);
@@ -357,27 +363,94 @@ export async function runMultiRepoNightShift(
     }
   };
 
-  const workerLoop = async (): Promise<void> => {
+  const workerLoop = async (
+    activeQueue: readonly RepoScanTarget[],
+    cursorRef: { value: number }
+  ): Promise<void> => {
     while (true) {
       if (options.signal?.aborted || existsSync(stopSignalPath)) {
         break;
       }
-      if (Date.now() >= new Date(state!.expiresAt).getTime()) {
+      if (state!.expiresAt && Date.now() >= new Date(state!.expiresAt).getTime()) {
         break;
       }
-      const idx = cursor;
-      cursor += 1;
-      if (idx >= queue.length) {
+      const idx = cursorRef.value;
+      cursorRef.value += 1;
+      if (idx >= activeQueue.length) {
         break;
       }
-      await processSingleRepo(queue[idx]);
+      await processSingleRepo(activeQueue[idx]);
     }
   };
 
-  const workers = Array.from({ length: Math.min(concurrency, Math.max(1, queue.length)) }, () =>
-    workerLoop()
-  );
-  await Promise.all(workers);
+  const pollIntervalMs = options.pollIntervalMs ?? config.pollIntervalMs;
+  let cyclesExecuted = state.cyclesExecuted ?? 0;
+  let currentQueue: readonly RepoScanTarget[] = queue;
+
+  while (true) {
+    if (options.signal?.aborted || existsSync(stopSignalPath)) {
+      break;
+    }
+    if (state.expiresAt && Date.now() >= new Date(state.expiresAt).getTime()) {
+      break;
+    }
+    if (options.maxCycles !== undefined && cyclesExecuted >= options.maxCycles) {
+      break;
+    }
+
+    cyclesExecuted += 1;
+    state = { ...state, cyclesExecuted, lastCheckpointAt: new Date().toISOString() };
+    saveRunStateAtomic(stateFilePath, state);
+
+    const cursorRef = { value: 0 };
+    const workers = Array.from(
+      { length: Math.min(concurrency, Math.max(1, currentQueue.length)) },
+      () => workerLoop(currentQueue, cursorRef)
+    );
+    await Promise.all(workers);
+
+    if (!config.competitionMode) {
+      break;
+    }
+    if (options.signal?.aborted || existsSync(stopSignalPath)) {
+      break;
+    }
+    if (options.maxCycles !== undefined && cyclesExecuted >= options.maxCycles) {
+      break;
+    }
+
+    // In competition mode, wait pollIntervalMs and prepare the next autonomous monitoring cycle
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        options.signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, pollIntervalMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+    if (options.signal?.aborted || existsSync(stopSignalPath)) {
+      break;
+    }
+
+    // Re-queue all selected repos for the next monitoring cycle (NightShiftStateStore still prevents duplicate issue fixes)
+    currentQueue = state.selectedRepos;
+    const resetStatuses: Record<string, MultiRepoRunState["repoStatuses"][string]> = {};
+    for (const r of state.selectedRepos) {
+      resetStatuses[r.fullName] = "pending";
+    }
+    state = {
+      ...state,
+      completedRepos: [],
+      pendingRepos: state.selectedRepos.map((r) => r.fullName),
+      repoStatuses: resetStatuses,
+      lastCheckpointAt: new Date().toISOString()
+    };
+    saveRunStateAtomic(stateFilePath, state);
+  }
 
   const endedAt = new Date().toISOString();
   const finalStatus: MultiRepoRunState["status"] =

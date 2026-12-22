@@ -50,9 +50,12 @@ export interface NightShiftSessionOptions extends NightShiftRunOptions {
 
 export interface NightShiftSessionSummary {
   readonly sessionId: string;
-  readonly configuredDurationMinutes: number;
+  readonly executionMode: "testing" | "competition";
+  readonly configuredDurationMinutes: number | null;
   readonly startedAt: string;
   readonly endedAt: string;
+  readonly elapsedMs: number;
+  readonly reachedSixHours: boolean;
   readonly cyclesExecuted: number;
   readonly totalOutcomes: readonly IssueOutcomeRecord[];
   readonly recoveryEvents: number;
@@ -193,9 +196,9 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
   let stoppedReason: NightShiftRunSummary["stoppedReason"] = "completed";
 
   for (const issue of issuesToProcess) {
-    if (Date.now() >= new Date(state.expiresAt).getTime()) {
+    if (state.expiresAt && Date.now() >= new Date(state.expiresAt).getTime()) {
       stoppedReason = "session_expired";
-      logger.warn("orchestrator", "6-hour session window expired; stopping cleanly.");
+      logger.warn("orchestrator", "Configured duration expired; stopping cleanly.");
       break;
     }
     if (outcomes.length >= maxIterations) {
@@ -394,13 +397,14 @@ export async function runNightShiftSession(
 
   logger.info(
     "orchestrator",
-    `Starting autonomous Night Shift session ${initialState.sessionId} (configured duration: ${config.runDurationMinutes} min, actual start: ${actualStartedAt})`,
+    `Starting autonomous Night Shift session ${initialState.sessionId} (mode: ${config.competitionMode ? "competition/unlimited" : `testing/${config.runDurationMinutes} min`}, actual start: ${actualStartedAt})`,
     {
       agentName: "orchestrator",
       taskId: "session",
       stage: "startup",
       status: "started",
       data: {
+        executionMode: config.competitionMode ? "competition" : "testing",
         runDurationMinutes: config.runDurationMinutes,
         sessionDurationMs: config.sessionDurationMs,
         shutdownTimeoutMs,
@@ -424,7 +428,7 @@ export async function runNightShiftSession(
     }
 
     const currentState = store.loadState() ?? initialState;
-    if (Date.now() >= new Date(currentState.expiresAt).getTime()) {
+    if (currentState.expiresAt && Date.now() >= new Date(currentState.expiresAt).getTime()) {
       stoppedReason = "session_expired";
       break;
     }
@@ -445,23 +449,27 @@ export async function runNightShiftSession(
       resume: shouldResume
     });
 
-    const remainingUntilExpiry = new Date(currentState.expiresAt).getTime() - Date.now();
-    const graceMs = Math.max(0, remainingUntilExpiry) + shutdownTimeoutMs;
     let shutdownTimer: NodeJS.Timeout | undefined;
 
     try {
-      lastSummary = await Promise.race([
-        cyclePromise,
-        new Promise<never>((_resolve, reject) => {
-          shutdownTimer = setTimeout(() => {
-            reject(new Error(`Graceful shutdown timeout (${shutdownTimeoutMs}ms) exceeded while finishing active task.`));
-          }, graceMs);
-        })
-      ]);
+      if (currentState.expiresAt) {
+        const remainingUntilExpiry = new Date(currentState.expiresAt).getTime() - Date.now();
+        const graceMs = Math.max(0, remainingUntilExpiry) + shutdownTimeoutMs;
+        lastSummary = await Promise.race([
+          cyclePromise,
+          new Promise<never>((_resolve, reject) => {
+            shutdownTimer = setTimeout(() => {
+              reject(new Error(`Graceful shutdown timeout (${shutdownTimeoutMs}ms) exceeded while finishing active task.`));
+            }, graceMs);
+          })
+        ]);
+      } else {
+        lastSummary = await cyclePromise;
+      }
       totalOutcomes.push(...lastSummary.outcomes);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      logger.error("orchestrator", `Cycle ${cyclesExecuted} failed; continuing session until duration expires: ${msg}`, {
+      logger.error("orchestrator", `Cycle ${cyclesExecuted} failed; continuing session: ${msg}`, {
         agentName: "orchestrator",
         taskId: "session",
         stage: "executing",
@@ -488,13 +496,16 @@ export async function runNightShiftSession(
     }
 
     const refreshedState = store.loadState() ?? currentState;
-    const remainingMs = new Date(refreshedState.expiresAt).getTime() - Date.now();
-    if (remainingMs <= 0) {
-      stoppedReason = "session_expired";
-      break;
+    if (refreshedState.expiresAt) {
+      const remainingMs = new Date(refreshedState.expiresAt).getTime() - Date.now();
+      if (remainingMs <= 0) {
+        stoppedReason = "session_expired";
+        break;
+      }
+      await sleepWithAbort(Math.min(pollIntervalMs, remainingMs), options.signal);
+    } else {
+      await sleepWithAbort(pollIntervalMs, options.signal);
     }
-
-    await sleepWithAbort(Math.min(pollIntervalMs, remainingMs), options.signal);
   }
 
   if (existsSync(stopSignalPath)) {
@@ -503,6 +514,7 @@ export async function runNightShiftSession(
 
   const actualEndedAt = new Date().toISOString();
   const totalExecutionTimeMs = Date.now() - sessionStartMs;
+  const reachedSixHours = totalExecutionTimeMs >= 6 * 60 * 60 * 1000;
   store.setStage("completed");
   const finalState = store.loadState() ?? initialState;
   const reportPath = generateMorningReport({
@@ -519,17 +531,19 @@ export async function runNightShiftSession(
 
   logger.info(
     "orchestrator",
-    `Night Shift session ${finalState.sessionId} ended (${stoppedReason}). Configured duration: ${config.runDurationMinutes} min | Start: ${actualStartedAt} | End: ${actualEndedAt}`,
+    `Night Shift session ${finalState.sessionId} ended (${stoppedReason}). Mode: ${config.competitionMode ? "competition/unlimited" : `${config.runDurationMinutes} min`} | Elapsed: ${(totalExecutionTimeMs / 1000).toFixed(2)}s | 6h reached: ${reachedSixHours} | Start: ${actualStartedAt} | End: ${actualEndedAt}`,
     {
       agentName: "orchestrator",
       taskId: "session",
       stage: "completed",
       status: "stopped",
       data: {
+        executionMode: config.competitionMode ? "competition" : "testing",
         runDurationMinutes: config.runDurationMinutes,
         startedAt: actualStartedAt,
         endedAt: actualEndedAt,
         totalExecutionTimeMs,
+        reachedSixHours,
         stoppedReason
       }
     }
@@ -537,9 +551,12 @@ export async function runNightShiftSession(
 
   return {
     sessionId: finalState.sessionId,
+    executionMode: config.competitionMode ? "competition" : "testing",
     configuredDurationMinutes: config.runDurationMinutes,
     startedAt: actualStartedAt,
     endedAt: actualEndedAt,
+    elapsedMs: totalExecutionTimeMs,
+    reachedSixHours,
     cyclesExecuted,
     totalOutcomes,
     recoveryEvents,

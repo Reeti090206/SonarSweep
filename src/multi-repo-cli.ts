@@ -45,7 +45,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (args.duration && typeof args.duration === "string") {
+  if (args.competition) {
+    process.env.COMPETITION_MODE = "true";
+  } else if (args.duration && typeof args.duration === "string") {
     process.env.RUN_DURATION_MINUTES = args.duration;
   }
   if (args.concurrency && typeof args.concurrency === "string") {
@@ -74,6 +76,7 @@ async function main(): Promise<void> {
     if (args.all) forwardArgs.push("--all");
     if (args.resume) forwardArgs.push("--resume");
     if (args["retry-failed"]) forwardArgs.push("--retry-failed");
+    if (args.competition) forwardArgs.push("--competition");
     if (typeof args.duration === "string") forwardArgs.push("--duration", args.duration);
     if (typeof args.concurrency === "string") forwardArgs.push("--concurrency", args.concurrency);
 

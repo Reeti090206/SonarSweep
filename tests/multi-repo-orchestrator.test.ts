@@ -277,4 +277,47 @@ describe("Section F: Multi-Repository Scanning, Reports, Rate Limits & Recovery"
       rmSync(tempRoot, { recursive: true, force: true });
     }
   });
+
+  it("supports multi-repo unlimited competition mode across multiple cycles until manual stop", async () => {
+    const tempRoot = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-mr-comp-"));
+    const baseDir = path.join(tempRoot, "runs", "multi-repo");
+
+    try {
+      const repoA = makeTempRepo(tempRoot, "alpha");
+      const config = loadConfig({
+        COMPETITION_MODE: "true",
+        SONARSWEEP_POLL_INTERVAL_MS: "15"
+      });
+
+      const controller = new AbortController();
+      let scanCalls = 0;
+
+      const result = await runMultiRepoNightShift({
+        config,
+        repos: [repoA],
+        runId: "run-comp",
+        pollIntervalMs: 15,
+        multiRepoBaseDir: baseDir,
+        signal: controller.signal,
+        fetchIssuesForRepo: async () => {
+          scanCalls += 1;
+          if (scanCalls >= 2) {
+            controller.abort();
+          }
+          return [];
+        },
+        fetchQualityGateForRepo: async () => ({ status: "OK", conditions: [] }),
+        runModel: async () => JSON.stringify({ summary: "ok", rationales: {} })
+      });
+
+      assert.equal(scanCalls, 2);
+      assert.equal(result.summary.executionMode, "competition");
+      assert.equal(result.summary.configuredDurationMinutes, null);
+      assert.equal(result.summary.reachedSixHours, false);
+      assert.equal(result.summary.cyclesExecuted, 2);
+      assert.equal(result.state.expiresAt, undefined);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
 });

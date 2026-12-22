@@ -84,7 +84,8 @@ export interface CheckpointSummary {
 export interface NightShiftState {
   readonly sessionId: string;
   readonly startedAt: string;
-  readonly expiresAt: string;
+  readonly expiresAt?: string;
+  readonly competitionMode?: boolean;
   readonly currentStage: WorkflowStage;
   readonly lastCheckpointAt?: string;
   readonly lastCheckpoint?: CheckpointSummary;
@@ -138,8 +139,11 @@ export interface AggregateSummaryReport {
   readonly runId: string;
   readonly startedAt: string;
   readonly endedAt: string;
-  readonly configuredDurationMinutes: number;
+  readonly executionMode: "testing" | "competition";
+  readonly configuredDurationMinutes: number | null;
   readonly elapsedMs: number;
+  readonly reachedSixHours: boolean;
+  readonly cyclesExecuted: number;
   readonly totalRepositoriesSelected: number;
   readonly repositoriesCompleted: number;
   readonly repositoriesFailed: number;
@@ -158,9 +162,11 @@ export interface AggregateSummaryReport {
 export interface MultiRepoRunState {
   readonly runId: string;
   readonly startedAt: string;
-  readonly expiresAt: string;
+  readonly expiresAt?: string;
   readonly endedAt?: string;
-  readonly configuredDurationMinutes: number;
+  readonly competitionMode?: boolean;
+  readonly configuredDurationMinutes: number | null;
+  readonly cyclesExecuted?: number;
   readonly status: "running" | "completed" | "stopped" | "failed";
   readonly selectedRepos: readonly RepoScanTarget[];
   readonly completedRepos: readonly string[];

@@ -20,8 +20,9 @@ export interface SonarSweepConfig {
   readonly workspaceSlug: string;
   readonly tirionBin: string;
   readonly tirionTimeoutSeconds: number;
-  readonly runDurationMinutes: number;
-  readonly sessionDurationMs: number;
+  readonly competitionMode: boolean;
+  readonly runDurationMinutes: number | null;
+  readonly sessionDurationMs: number | null;
   readonly shutdownTimeoutMs: number;
   readonly pollIntervalMs: number;
   readonly maxRetries: number;
@@ -88,16 +89,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
       : sonarQubeProjectKey || path.basename(targetRepo) || "default";
   const workspaceSlug = sanitizeWorkspaceSlug(rawSlug);
 
-  const hasRunDuration = env.RUN_DURATION_MINUTES !== undefined && env.RUN_DURATION_MINUTES.trim() !== "";
-  const runDurationMinutes = hasRunDuration
-    ? parsePositiveInt(env.RUN_DURATION_MINUTES, DEFAULT_RUN_DURATION_MINUTES, "RUN_DURATION_MINUTES")
-    : env.SONARSWEEP_SESSION_MS?.trim()
-      ? Math.max(1, Math.round(parsePositiveInt(env.SONARSWEEP_SESSION_MS, DEFAULT_SESSION_MS, "SONARSWEEP_SESSION_MS") / 60_000))
-      : DEFAULT_RUN_DURATION_MINUTES;
+  const rawDuration = env.RUN_DURATION_MINUTES?.trim();
+  const isUnlimitedKeyword = rawDuration?.toLowerCase() === "unlimited";
+  const competitionMode =
+    env.COMPETITION_MODE?.trim().toLowerCase() === "true" || isUnlimitedKeyword;
 
-  const sessionDurationMs = hasRunDuration
-    ? runDurationMinutes * 60_000
-    : parsePositiveInt(env.SONARSWEEP_SESSION_MS, DEFAULT_SESSION_MS, "SONARSWEEP_SESSION_MS");
+  const hasRunDuration = rawDuration !== undefined && rawDuration !== "" && !isUnlimitedKeyword;
+  const runDurationMinutes = competitionMode
+    ? null
+    : hasRunDuration
+      ? parsePositiveInt(rawDuration, DEFAULT_RUN_DURATION_MINUTES, "RUN_DURATION_MINUTES")
+      : env.SONARSWEEP_SESSION_MS?.trim()
+        ? Math.max(1, Math.round(parsePositiveInt(env.SONARSWEEP_SESSION_MS, DEFAULT_SESSION_MS, "SONARSWEEP_SESSION_MS") / 60_000))
+        : DEFAULT_RUN_DURATION_MINUTES;
+
+  const sessionDurationMs = competitionMode
+    ? null
+    : hasRunDuration
+      ? (runDurationMinutes as number) * 60_000
+      : parsePositiveInt(env.SONARSWEEP_SESSION_MS, DEFAULT_SESSION_MS, "SONARSWEEP_SESSION_MS");
 
   return {
     model: env.OMEGA_MODEL?.trim() || DEFAULT_MODEL,
@@ -116,6 +126,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
     workspaceSlug,
     tirionBin: env.TIRION_BIN?.trim() || "tirion",
     tirionTimeoutSeconds: parsePositiveInt(env.TIRION_TIMEOUT_SECONDS, 300, "TIRION_TIMEOUT_SECONDS"),
+    competitionMode,
     runDurationMinutes,
     sessionDurationMs,
     shutdownTimeoutMs: parsePositiveInt(env.SHUTDOWN_TIMEOUT_MS, 60_000, "SHUTDOWN_TIMEOUT_MS"),

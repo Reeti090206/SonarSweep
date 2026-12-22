@@ -35,16 +35,23 @@ export class NightShiftStateStore {
   /**
    * Loads an existing session state from disk, or creates a fresh one.
    */
-  loadOrCreateSession(sessionDurationMs: number, now: Date = new Date()): NightShiftState {
+  loadOrCreateSession(sessionDurationMs: number | null, now: Date = new Date()): NightShiftState {
     const existing = this.loadState();
-    if (existing && new Date(existing.expiresAt).getTime() > now.getTime()) {
+    if (
+      existing &&
+      existing.currentStage !== "completed" &&
+      (existing.competitionMode ||
+        (existing.expiresAt && new Date(existing.expiresAt).getTime() > now.getTime()))
+    ) {
       return existing;
     }
 
     const fresh: NightShiftState = {
       sessionId: `nightshift-${now.toISOString().replace(/[:.]/g, "-")}`,
       startedAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + sessionDurationMs).toISOString(),
+      ...(sessionDurationMs !== null
+        ? { expiresAt: new Date(now.getTime() + sessionDurationMs).toISOString() }
+        : { competitionMode: true }),
       currentStage: "idle",
       completedTaskIds: existing?.completedTaskIds ?? [],
       pendingTaskIds: [],
@@ -65,7 +72,8 @@ export class NightShiftStateStore {
     return {
       sessionId: parsed.sessionId ?? "unknown",
       startedAt: parsed.startedAt ?? new Date().toISOString(),
-      expiresAt: parsed.expiresAt ?? new Date().toISOString(),
+      expiresAt: parsed.expiresAt,
+      competitionMode: parsed.competitionMode,
       currentStage: parsed.currentStage ?? "idle",
       lastCheckpointAt: parsed.lastCheckpointAt,
       lastCheckpoint: parsed.lastCheckpoint,

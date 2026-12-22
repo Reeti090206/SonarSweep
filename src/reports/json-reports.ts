@@ -71,13 +71,17 @@ export function writeAggregateSummaryReport(
 
   const startMs = new Date(state.startedAt).getTime();
   const endMs = new Date(endedAt).getTime();
+  const elapsedMs = Math.max(0, endMs - startMs);
 
   const summary: AggregateSummaryReport = {
     runId: state.runId,
     startedAt: state.startedAt,
     endedAt,
+    executionMode: state.competitionMode ? "competition" : "testing",
     configuredDurationMinutes: state.configuredDurationMinutes,
-    elapsedMs: Math.max(0, endMs - startMs),
+    elapsedMs,
+    reachedSixHours: elapsedMs >= 6 * 60 * 60 * 1000,
+    cyclesExecuted: state.cyclesExecuted ?? 1,
     totalRepositoriesSelected: state.selectedRepos.length,
     repositoriesCompleted: state.completedRepos.length,
     repositoriesFailed: state.failedRepos.length,
