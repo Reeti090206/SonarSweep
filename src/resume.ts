@@ -1,10 +1,11 @@
-import { loadConfig, loadDotEnv } from "./config.js";
+import { loadConfig, loadDotEnv, validateStartupCredentials } from "./config.js";
 import { resumeNightShift } from "./orchestrator/night-shift.js";
 import { NightShiftStateStore } from "./storage/state-store.js";
 
 async function main(): Promise<void> {
   loadDotEnv();
   const config = loadConfig();
+  validateStartupCredentials(config);
   const store = new NightShiftStateStore(config.storageDir);
   const existing = store.loadState();
 

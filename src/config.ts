@@ -147,3 +147,40 @@ export function redactSecrets(
   }
   return output;
 }
+
+function isMissingOrPlaceholder(value: string | undefined): boolean {
+  if (!value || value.trim() === "") {
+    return true;
+  }
+  const lower = value.trim().toLowerCase();
+  return lower.startsWith("your_") && lower.endsWith("_here");
+}
+
+/**
+ * Validates required API credentials at startup and throws a clear, secret-free error if missing.
+ */
+export function validateStartupCredentials(
+  config: SonarSweepConfig,
+  options: { readonly requireGitHub?: boolean } = {}
+): void {
+  const missing: string[] = [];
+
+  if (isMissingOrPlaceholder(config.geminiApiKey)) {
+    missing.push("GEMINI_API_KEY (create at https://aistudio.google.com/apikey)");
+  }
+  if (isMissingOrPlaceholder(config.sonarQubeToken)) {
+    missing.push("SONARQUBE_TOKEN (create in SonarQube -> My Account -> Security)");
+  }
+  if (isMissingOrPlaceholder(config.sonarQubeProjectKey)) {
+    missing.push("SONARQUBE_PROJECT_KEY (copy from SonarQube -> Project Information)");
+  }
+  if (options.requireGitHub && isMissingOrPlaceholder(config.githubToken)) {
+    missing.push("GITHUB_TOKEN (create at https://github.com/settings/tokens)");
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required credentials in .env or environment variables:\n- ${missing.join("\n- ")}\nCopy .env.example to .env and fill in your own keys.`
+    );
+  }
+}

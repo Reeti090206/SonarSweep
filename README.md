@@ -91,6 +91,15 @@ SonarSweep/
 
 Every user and repository gets an isolated workspace under `runs/<owner>-<repo>/` and `reports/<owner>-<repo>/`, so different repositories and credentials never mix.
 
+### Getting Your Own API Keys (Fresh Clone)
+1. **Gemini API Key (Google AI Studio):**
+   - Go to <https://aistudio.google.com/apikey>, sign in, and click **Create API key**.
+   - Copy the key into `GEMINI_API_KEY` in `.env` (never commit `.env`).
+2. **SonarQube Cloud Token & Project Key:**
+   - Sign in at <https://sonarcloud.io>, open **My Account → Security → Generate Tokens** for `SONARQUBE_TOKEN`, and copy your project's key from **Information** into `SONARQUBE_PROJECT_KEY`.
+3. **GitHub Token:**
+   - Create a Fine-grained Personal Access Token at <https://github.com/settings/tokens?type=beta> with **Contents** and **Pull requests** (`Read and write`) for your target repository.
+
 ```powershell
 # 1. Clone SonarSweep and install dependencies (Node.js >= 22.18.0)
 git clone https://github.com/Reeti090206/SonarSweep.git

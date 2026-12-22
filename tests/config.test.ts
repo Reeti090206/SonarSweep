@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { loadConfig, redactSecrets } from "../src/config.js";
+import { loadConfig, redactSecrets, validateStartupCredentials } from "../src/config.js";
 
 describe("SonarSweep configuration", () => {
   it("loads safe defaults including a 6-hour (360-minute) session window", () => {
@@ -42,5 +42,28 @@ describe("SonarSweep configuration", () => {
     assert.equal(safe.includes("secret-gemini-1234"), false);
     assert.equal(safe.includes("squ_secret_5678"), false);
     assert.equal(safe, "Failed using [REDACTED] and [REDACTED]");
+  });
+
+  it("validates required startup credentials and rejects missing or placeholder values", () => {
+    const missingConfig = loadConfig({});
+    assert.throws(
+      () => validateStartupCredentials(missingConfig),
+      /GEMINI_API_KEY.*SONARQUBE_TOKEN.*SONARQUBE_PROJECT_KEY/s
+    );
+
+    const placeholderConfig = loadConfig({
+      GEMINI_API_KEY: "your_gemini_api_key_here",
+      SONARQUBE_TOKEN: "your_sonarqube_user_token_here",
+      SONARQUBE_PROJECT_KEY: "your_project_key_here"
+    });
+    assert.throws(() => validateStartupCredentials(placeholderConfig), /Missing required credentials/);
+
+    const separateDevConfig = loadConfig({
+      GEMINI_API_KEY: "test-dev-gemini-key-abc",
+      SONARQUBE_TOKEN: "test-dev-sonar-token-xyz",
+      SONARQUBE_PROJECT_KEY: "otherdev_sample-app",
+      GITHUB_TOKEN: "ghp_test_dev_token_123"
+    });
+    assert.doesNotThrow(() => validateStartupCredentials(separateDevConfig, { requireGitHub: true }));
   });
 });

@@ -1,9 +1,10 @@
-import { loadConfig, loadDotEnv } from "./config.js";
+import { loadConfig, loadDotEnv, validateStartupCredentials } from "./config.js";
 import { runNightShiftSession } from "./orchestrator/night-shift.js";
 
 async function main(): Promise<void> {
   loadDotEnv();
   const config = loadConfig();
+  validateStartupCredentials(config);
   const controller = new AbortController();
 
   const handleSignal = (signalName: string) => {

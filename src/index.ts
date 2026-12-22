@@ -1,9 +1,10 @@
-import { loadConfig, loadDotEnv } from "./config.js";
+import { loadConfig, loadDotEnv, validateStartupCredentials } from "./config.js";
 import { runNightShift } from "./orchestrator/night-shift.js";
 
 async function main(): Promise<void> {
   loadDotEnv();
   const config = loadConfig();
+  validateStartupCredentials(config);
 
   console.log("Starting SonarSweep – Autonomous Tech Debt Night Crew...");
   const summary = await runNightShift({ config });
