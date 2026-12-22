@@ -638,6 +638,7 @@ async function runIssueWorkflow(params: IssueWorkflowParams): Promise<IssueOutco
       const workerResult = await runTirionWorker(resolvedPlan, {
         targetRepo: config.targetRepo,
         baseBranch: config.baseBranch,
+        defaultTestCommand: config.testCommand,
         tirionBin: config.tirionBin,
         timeoutSeconds: config.tirionTimeoutSeconds,
         subagentSessionsFilePath: store.subagentSessionsFilePath,

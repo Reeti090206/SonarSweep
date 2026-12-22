@@ -87,24 +87,36 @@ SonarSweep/
 
 ---
 
-## Setup & Commands
+## Setup & Commands (For Any Developer / Any Repository)
+
+Every user and repository gets an isolated workspace under `runs/<owner>-<repo>/` and `reports/<owner>-<repo>/`, so different repositories and credentials never mix.
 
 ```powershell
-# 1. Install dependencies (Node.js >= 22.18.0)
+# 1. Clone SonarSweep and install dependencies (Node.js >= 22.18.0)
+git clone https://github.com/Reeti090206/SonarSweep.git
+cd SonarSweep
 npm install
 
-# 2. Configure local environment variables
+# 2. Create your local .env (excluded from Git)
 Copy-Item .env.example .env
 
-# 3. Verify live connections (optional, requires keys in .env)
+# 3. Configure your own repository and credentials in .env (or in PowerShell):
+$env:GEMINI_API_KEY="your_gemini_api_key"
+$env:GITHUB_REPO_URL="https://github.com/your-username/your-repo"
+$env:GITHUB_TOKEN="your_github_token"
+$env:SONARQUBE_URL="https://sonarcloud.io"
+$env:SONARQUBE_TOKEN="your_sonarqube_token"
+$env:SONARQUBE_PROJECT_KEY="your_sonarqube_project_key"
+$env:SONARSWEEP_TARGET_REPO="C:\path\to\your\local-repo"
+
+# 4. Verify live connections
 npm run check:gemini
 npm run check:integrations
-npm run check:quality-gate
 
-# 4. Run TypeScript checks, unit/integration/crash-recovery tests, and coverage
+# 5. Run TypeScript checks, unit/integration/crash-recovery tests, and coverage
 npm run qa
 
-# 5. Run SonarSweep (Windows PowerShell)
+# 6. Run SonarSweep (Windows PowerShell)
 npm start              # Single Night Shift cycle
 
 # 30-minute test run
@@ -115,5 +127,4 @@ $env:RUN_DURATION_MINUTES="360"; npm run night-shift
 
 npm run stop           # Graceful shutdown
 npm run resume         # Resume from last saved checkpoint
-npm run demo           # Live Gemini demo on a temporary Git repo
 ```

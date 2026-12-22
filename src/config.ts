@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import path from "node:path";
+import { parseGitHubRepoUrl } from "./integrations/github.js";
 import { trimTrailingSlashes } from "./utils/text.js";
 
 export interface SonarSweepConfig {
@@ -9,11 +10,14 @@ export interface SonarSweepConfig {
   readonly sonarQubeToken?: string;
   readonly sonarQubeProjectKey?: string;
   readonly sonarQubeOrganization?: string;
+  readonly githubRepoUrl?: string;
   readonly githubToken?: string;
   readonly githubOwner?: string;
   readonly githubRepo?: string;
   readonly targetRepo: string;
   readonly baseBranch: string;
+  readonly testCommand: string;
+  readonly workspaceSlug: string;
   readonly tirionBin: string;
   readonly tirionTimeoutSeconds: number;
   readonly runDurationMinutes: number;
@@ -26,6 +30,7 @@ export interface SonarSweepConfig {
   readonly runsDir: string;
   readonly reportsDir: string;
   readonly storageDir: string;
+  readonly workspacesDir: string;
 }
 
 const DEFAULT_RUN_DURATION_MINUTES = 360; // 6 hours
@@ -36,8 +41,22 @@ const DEFAULT_MODEL = "google:gemini-2.5-flash";
  * Loads key=value pairs from a local .env file into process.env using dotenv
  * without overwriting variables that are already set in the shell.
  */
-export function loadDotEnv(envPath: string = path.resolve(process.cwd(), ".env")): void {
-  dotenv.config({ path: envPath, quiet: true });
+export function loadDotEnv(envPath?: string): void {
+  const resolved = envPath
+    ? path.resolve(envPath)
+    : process.env.SONARSWEEP_CONFIG_FILE?.trim()
+      ? path.resolve(process.cwd(), process.env.SONARSWEEP_CONFIG_FILE.trim())
+      : path.resolve(process.cwd(), ".env");
+  dotenv.config({ path: resolved, quiet: true });
+}
+
+function sanitizeWorkspaceSlug(raw: string): string {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+  let start = 0;
+  let end = cleaned.length;
+  while (start < end && cleaned[start] === "-") start += 1;
+  while (end > start && cleaned[end - 1] === "-") end -= 1;
+  return cleaned.slice(start, end) || "default";
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, name: string): number {
@@ -57,6 +76,17 @@ function parsePositiveInt(raw: string | undefined, fallback: number, name: strin
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConfig {
   const cwd = process.cwd();
   const targetRepo = path.resolve(cwd, env.SONARSWEEP_TARGET_REPO?.trim() || ".");
+  const githubRepoUrl = env.GITHUB_REPO_URL?.trim() || undefined;
+  const parsedFromUrl = githubRepoUrl ? parseGitHubRepoUrl(githubRepoUrl) : undefined;
+  const githubOwner = env.GITHUB_OWNER?.trim() || parsedFromUrl?.owner || undefined;
+  const githubRepo = env.GITHUB_REPO?.trim() || parsedFromUrl?.repo || undefined;
+  const sonarQubeProjectKey = env.SONARQUBE_PROJECT_KEY?.trim() || undefined;
+
+  const rawSlug =
+    githubOwner && githubRepo
+      ? `${githubOwner}-${githubRepo}`
+      : sonarQubeProjectKey || path.basename(targetRepo) || "default";
+  const workspaceSlug = sanitizeWorkspaceSlug(rawSlug);
 
   const hasRunDuration = env.RUN_DURATION_MINUTES !== undefined && env.RUN_DURATION_MINUTES.trim() !== "";
   const runDurationMinutes = hasRunDuration
@@ -74,13 +104,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
     geminiApiKey: env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || undefined,
     sonarQubeUrl: trimTrailingSlashes(env.SONARQUBE_URL?.trim() || "http://localhost:9000"),
     sonarQubeToken: env.SONARQUBE_TOKEN?.trim() || undefined,
-    sonarQubeProjectKey: env.SONARQUBE_PROJECT_KEY?.trim() || undefined,
+    sonarQubeProjectKey,
     sonarQubeOrganization: env.SONARQUBE_ORGANIZATION?.trim() || undefined,
+    githubRepoUrl,
     githubToken: env.GITHUB_TOKEN?.trim() || undefined,
-    githubOwner: env.GITHUB_OWNER?.trim() || undefined,
-    githubRepo: env.GITHUB_REPO?.trim() || undefined,
+    githubOwner,
+    githubRepo,
     targetRepo,
     baseBranch: env.SONARSWEEP_BASE_BRANCH?.trim() || "main",
+    testCommand: env.SONARSWEEP_TEST_COMMAND?.trim() || "npm test",
+    workspaceSlug,
     tirionBin: env.TIRION_BIN?.trim() || "tirion",
     tirionTimeoutSeconds: parsePositiveInt(env.TIRION_TIMEOUT_SECONDS, 300, "TIRION_TIMEOUT_SECONDS"),
     runDurationMinutes,
@@ -90,9 +123,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
     maxRetries: parsePositiveInt(env.SONARSWEEP_MAX_RETRIES, 2, "SONARSWEEP_MAX_RETRIES"),
     maxConcurrency: parsePositiveInt(env.SONARSWEEP_MAX_CONCURRENCY, 1, "SONARSWEEP_MAX_CONCURRENCY"),
     maxIssuesPerCycle: parsePositiveInt(env.SONARSWEEP_MAX_ISSUES_PER_CYCLE, 5, "SONARSWEEP_MAX_ISSUES_PER_CYCLE"),
-    runsDir: path.resolve(cwd, "runs"),
-    reportsDir: path.resolve(cwd, "reports"),
-    storageDir: path.resolve(cwd, "runs", "state")
+    runsDir: path.resolve(cwd, "runs", workspaceSlug),
+    reportsDir: path.resolve(cwd, "reports", workspaceSlug),
+    storageDir: path.resolve(cwd, "runs", workspaceSlug, "state"),
+    workspacesDir: path.resolve(cwd, "data", "workspaces", workspaceSlug)
   };
 }
 

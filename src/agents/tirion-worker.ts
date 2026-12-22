@@ -133,6 +133,7 @@ export const defaultTirionExecutor: TirionExecutor = async (input) => {
 export interface TirionWorkerOptions {
   readonly targetRepo: string;
   readonly baseBranch: string;
+  readonly defaultTestCommand?: string;
   readonly tirionBin: string;
   readonly timeoutSeconds: number;
   readonly subagentSessionsFilePath: string;
@@ -208,7 +209,7 @@ export async function runTirionWorker(
     }
 
     const diffStat = await getDiffStat(options.targetRepo, runGit);
-    const testResult = await runTests(plan.testCommand || "npm test", options.targetRepo);
+    const testResult = await runTests(plan.testCommand || options.defaultTestCommand || "npm test", options.targetRepo);
 
     if (!testResult.passed) {
       return {

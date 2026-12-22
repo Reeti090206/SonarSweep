@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import { defaultGitRunner, type GitRunner } from "./git.js";
 import { trimTrailingSlashes } from "../utils/text.js";
 
@@ -6,6 +8,37 @@ export interface GitHubClientOptions {
   readonly owner?: string;
   readonly repo?: string;
   readonly apiBaseUrl?: string;
+}
+
+/**
+ * Parses a GitHub repository URL (HTTPS or SSH) into { owner, repo }.
+ */
+export function parseGitHubRepoUrl(rawUrl: string): { owner: string; repo: string } {
+  const trimmed = rawUrl.trim();
+  const sshMatch = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(trimmed);
+  if (sshMatch) {
+    return { owner: sshMatch[1], repo: sshMatch[2] };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid GITHUB_REPO_URL: "${rawUrl}". Expected https://github.com/<owner>/<repo>.`);
+  }
+
+  if (!parsed.hostname.toLowerCase().endsWith("github.com")) {
+    throw new Error(`Unsupported GitHub host in GITHUB_REPO_URL: "${parsed.hostname}".`);
+  }
+
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) {
+    throw new Error(`Invalid GITHUB_REPO_URL: "${rawUrl}". Expected https://github.com/<owner>/<repo>.`);
+  }
+
+  const owner = segments[0];
+  const repo = segments[1].replace(/\.git$/i, "");
+  return { owner, repo };
 }
 
 export interface GitHubRepoInfo {
@@ -161,4 +194,38 @@ export async function createPullRequest(
     headBranch: input.headBranch,
     baseBranch: input.baseBranch
   };
+}
+
+/**
+ * Clones or updates a GitHub repository (including private repositories) into an isolated
+ * workspace directory without ever storing GITHUB_TOKEN inside .git/config.
+ */
+export async function ensureLocalRepoCheckout(
+  options: {
+    readonly repoUrl: string;
+    readonly workspaceDir: string;
+    readonly baseBranch: string;
+    readonly token?: string;
+  },
+  runGit: GitRunner = defaultGitRunner
+): Promise<string> {
+  const { owner, repo } = parseGitHubRepoUrl(options.repoUrl);
+  const cleanUrl = `https://github.com/${owner}/${repo}.git`;
+  const authHeaderArgs = options.token
+    ? [
+        "-c",
+        `http.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${options.token}`).toString("base64")}`
+      ]
+    : [];
+
+  mkdirSync(path.dirname(options.workspaceDir), { recursive: true });
+
+  if (!existsSync(path.join(options.workspaceDir, ".git"))) {
+    await runGit([...authHeaderArgs, "clone", "--branch", options.baseBranch, cleanUrl, options.workspaceDir], path.dirname(options.workspaceDir));
+  } else {
+    await runGit([...authHeaderArgs, "fetch", "origin", options.baseBranch], options.workspaceDir);
+    await runGit(["checkout", options.baseBranch], options.workspaceDir);
+  }
+
+  return options.workspaceDir;
 }
