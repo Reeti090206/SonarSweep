@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createDashboardServer } from "../src/ui/server.js";
 import { assertSafeIdentifier, resolveSafePath, SafePathError } from "../src/utils/path-safety.js";
-import { sanitizeLogValue } from "../src/utils/text.js";
+import { sanitizeLogValue, stripMarkdownCodeFence, trimTrailingSlashes } from "../src/utils/text.js";
 
 describe("Security & Accessibility Remediation", () => {
   let tempRoot: string;
@@ -59,6 +59,8 @@ describe("Security & Accessibility Remediation", () => {
     });
 
     it("rejects ../, Windows ..\\, absolute paths, and null bytes", () => {
+      assert.throws(() => assertSafeIdentifier(""), SafePathError);
+      assert.throws(() => assertSafeIdentifier("bad id!"), SafePathError);
       assert.throws(() => assertSafeIdentifier("../etc"), SafePathError);
       assert.throws(() => assertSafeIdentifier("..\\secret"), SafePathError);
       assert.throws(() => assertSafeIdentifier("/etc/passwd"), SafePathError);
@@ -66,6 +68,8 @@ describe("Security & Accessibility Remediation", () => {
       assert.throws(() => assertSafeIdentifier("bad\0id"), SafePathError);
       assert.throws(() => resolveSafePath(baseDir, "..", "outside-secret", "secret.json"), SafePathError);
       assert.throws(() => resolveSafePath(baseDir, "C:\\outside-secret\\secret.json"), SafePathError);
+      const nonExistentNested = resolveSafePath(baseDir, "multi-valid-run", "new-subdir", "report.json");
+      assert.ok(nonExistentNested.endsWith("report.json"));
     });
 
     it("rejects symbolic-link escapes outside permitted root", (t) => {
@@ -117,18 +121,44 @@ describe("Security & Accessibility Remediation", () => {
     });
 
     it("returns consistent safe 404 responses for nonexistent resources without exposing filesystem details", async () => {
+      const res0 = await fetch(`${baseUrl}/api/runs/nonexistent-run`);
       const res1 = await fetch(`${baseUrl}/api/runs/nonexistent-run/summary`);
       const res2 = await fetch(`${baseUrl}/api/runs/multi-valid-run/repos/nonexistent_repo`);
+      const resUnknown = await fetch(`${baseUrl}/api/unknown`);
+      assert.equal(res0.status, 404);
       assert.equal(res1.status, 404);
       assert.equal(res2.status, 404);
+      assert.equal(resUnknown.status, 404);
       const body1 = (await res1.json()) as { error: string };
       const body2 = (await res2.json()) as { error: string };
       assert.equal(body1.error, "Resource not found.");
       assert.equal(body2.error, "Resource not found.");
     });
+
+    it("handles dashboard HTML, runs listing, malformed encodings, and empty start requests safely", async () => {
+      const htmlRes = await fetch(`${baseUrl}/`);
+      assert.equal(htmlRes.status, 200);
+      assert.ok((await htmlRes.text()).includes("SonarSweep"));
+
+      const runsRes = await fetch(`${baseUrl}/api/runs`);
+      assert.equal(runsRes.status, 200);
+
+      const badRunRes = await fetch(`${baseUrl}/api/runs/%E0%A4%A/summary`);
+      assert.equal(badRunRes.status, 400);
+
+      const badSlugRes = await fetch(`${baseUrl}/api/runs/multi-valid-run/repos/%E0%A4%A`);
+      assert.equal(badSlugRes.status, 400);
+
+      const emptyStartRes = await fetch(`${baseUrl}/api/runs/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repos: [] })
+      });
+      assert.equal(emptyStartRes.status, 400);
+    });
   });
 
-  describe("Log injection sanitization", () => {
+  describe("Log injection sanitization and text helpers", () => {
     it("strips newlines, carriage returns, and control characters while preserving diagnostics", () => {
       const tainted = "my-project\r\nFAKE LOG ENTRY: OK\x00\x1b[31m";
       const sanitized = sanitizeLogValue(tainted);
@@ -138,6 +168,11 @@ describe("Security & Accessibility Remediation", () => {
       assert.equal(sanitized.includes("\x1b"), false);
       assert.ok(sanitized.includes("my-project"));
       assert.ok(sanitized.includes("FAKE LOG ENTRY: OK"));
+      assert.equal(sanitizeLogValue(null), "");
+      assert.equal(sanitizeLogValue(undefined), "");
+      assert.equal(trimTrailingSlashes("https://example.com///"), "https://example.com");
+      assert.equal(stripMarkdownCodeFence("```json\n{\"ok\":true}\n```"), '{"ok":true}');
+      assert.equal(stripMarkdownCodeFence("```{\"ok\":true}```"), '{"ok":true}');
     });
   });
 
