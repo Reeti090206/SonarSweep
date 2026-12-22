@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config.js";
-import { requestNightShiftStop, runNightShiftSession } from "../src/orchestrator/night-shift.js";
+import { requestNightShiftStop, resumeNightShift, runNightShiftSession } from "../src/orchestrator/night-shift.js";
 import type { SonarIssue } from "../src/types.js";
 
 describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
@@ -107,6 +107,9 @@ describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
       assert.equal(summary.cyclesExecuted, 2);
       assert.equal(summary.totalOutcomes.length, 1);
       assert.equal(summary.totalOutcomes[0].status, "fixed");
+      assert.ok(summary.startedAt);
+      assert.ok(summary.endedAt);
+      assert.ok(summary.configuredDurationMinutes >= 1);
 
       assert.equal(existsSync(summary.logFilePath), true);
       const logLines = readFileSync(summary.logFilePath, "utf8")
@@ -138,6 +141,59 @@ describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
       ]) {
         assert.ok(report.includes(heading), `Expected report to include ${heading}`);
       }
+    } finally {
+      rmSync(tempWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it("stops starting new work when configured duration expires and prevents resume from restarting completed runs", async () => {
+    const tempWorkspace = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-duration-"));
+    const repoDir = path.join(tempWorkspace, "repo");
+    const runsDir = path.join(tempWorkspace, "runs");
+    const reportsDir = path.join(tempWorkspace, "reports");
+
+    try {
+      mkdirSync(path.join(repoDir, "src"), { recursive: true });
+      writeFileSync(path.join(repoDir, "src", "service.ts"), "export const ok = true;\n");
+
+      const baseConfig = loadConfig({
+        SONARSWEEP_TARGET_REPO: repoDir,
+        SONARSWEEP_SESSION_MS: "150",
+        SONARSWEEP_POLL_INTERVAL_MS: "100",
+        SHUTDOWN_TIMEOUT_MS: "5000"
+      });
+      const config = {
+        ...baseConfig,
+        runsDir,
+        reportsDir,
+        storageDir: path.join(runsDir, "state")
+      };
+
+      const summary = await runNightShiftSession({
+        config,
+        pollIntervalMs: 100,
+        fetchIssues: async () => [],
+        runModel: async () => JSON.stringify({ summary: "No issues", rationales: {} })
+      });
+
+      assert.equal(summary.stoppedReason, "session_expired");
+      assert.ok(summary.startedAt);
+      assert.ok(summary.endedAt);
+
+      const logText = readFileSync(summary.logFilePath, "utf8");
+      assert.ok(logText.includes("configured duration:"));
+      assert.ok(logText.includes("Start:"));
+      assert.ok(logText.includes("End:"));
+
+      // Calling resume on an already-completed session must not restart it
+      const resumed = await resumeNightShift({
+        config,
+        fetchIssues: async () => {
+          throw new Error("Should not fetch issues when session is already completed.");
+        }
+      });
+      assert.equal(resumed.stoppedReason, "already_completed");
+      assert.equal(resumed.outcomes.length, 0);
     } finally {
       rmSync(tempWorkspace, { recursive: true, force: true });
     }

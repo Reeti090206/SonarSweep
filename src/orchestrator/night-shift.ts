@@ -44,11 +44,15 @@ export interface NightShiftRunOptions {
 export interface NightShiftSessionOptions extends NightShiftRunOptions {
   readonly pollIntervalMs?: number;
   readonly maxCycles?: number;
+  readonly shutdownTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }
 
 export interface NightShiftSessionSummary {
   readonly sessionId: string;
+  readonly configuredDurationMinutes: number;
+  readonly startedAt: string;
+  readonly endedAt: string;
   readonly cyclesExecuted: number;
   readonly totalOutcomes: readonly IssueOutcomeRecord[];
   readonly recoveryEvents: number;
@@ -64,7 +68,7 @@ export interface NightShiftRunSummary {
   readonly outcomes: readonly IssueOutcomeRecord[];
   readonly reportPath: string;
   readonly logFilePath: string;
-  readonly stoppedReason: "completed" | "iteration_limit" | "model_budget" | "session_expired";
+  readonly stoppedReason: "completed" | "already_completed" | "iteration_limit" | "model_budget" | "session_expired";
 }
 
 function ensureOmegaStoreKey(storageDir: string): void {
@@ -92,6 +96,38 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
 
   const store = new NightShiftStateStore(config.storageDir);
   const existingBeforeStart = store.loadState();
+
+  if (
+    options.resume &&
+    existingBeforeStart &&
+    existingBeforeStart.currentStage === "completed" &&
+    existingBeforeStart.pendingIssues.length === 0
+  ) {
+    const logger = new RunLogger(config.runsDir, existingBeforeStart.sessionId, config);
+    logger.info("orchestrator", `Session ${existingBeforeStart.sessionId} is already completed; skipping restart.`, {
+      agentName: "orchestrator",
+      taskId: "session",
+      stage: "completed",
+      status: "skipped"
+    });
+    const reportPath = generateMorningReport({
+      state: existingBeforeStart,
+      reportsDir: config.reportsDir,
+      logFilePath: logger.logFilePath,
+      scoutSummary: "Session already completed; no pending tasks to resume.",
+      processedThisRun: []
+    });
+    return {
+      sessionId: existingBeforeStart.sessionId,
+      resumed: false,
+      taskIds: [],
+      outcomes: [],
+      reportPath,
+      logFilePath: logger.logFilePath,
+      stoppedReason: "already_completed"
+    };
+  }
+
   const isResuming = Boolean(options.resume && existingBeforeStart && existingBeforeStart.pendingIssues.length > 0);
   const state = store.loadOrCreateSession(config.sessionDurationMs);
   const logger = new RunLogger(config.runsDir, state.sessionId, config);
@@ -343,10 +379,12 @@ export async function runNightShiftSession(
   }
 
   const sessionStartMs = Date.now();
+  const actualStartedAt = new Date(sessionStartMs).toISOString();
   const store = new NightShiftStateStore(config.storageDir);
   const initialState = store.loadOrCreateSession(config.sessionDurationMs);
   const logger = new RunLogger(config.runsDir, initialState.sessionId, config);
   const pollIntervalMs = options.pollIntervalMs ?? config.pollIntervalMs;
+  const shutdownTimeoutMs = options.shutdownTimeoutMs ?? config.shutdownTimeoutMs;
 
   let cyclesExecuted = 0;
   let recoveryEvents = initialState.pendingIssues.length > 0 ? 1 : 0;
@@ -354,17 +392,24 @@ export async function runNightShiftSession(
   let lastSummary: NightShiftRunSummary | undefined;
   let stoppedReason: NightShiftSessionSummary["stoppedReason"] = "session_expired";
 
-  logger.info("orchestrator", `Starting autonomous Night Shift session ${initialState.sessionId}`, {
-    agentName: "orchestrator",
-    taskId: "session",
-    stage: "startup",
-    status: "started",
-    data: {
-      sessionDurationMs: config.sessionDurationMs,
-      pollIntervalMs,
-      maxConcurrency: config.maxConcurrency
+  logger.info(
+    "orchestrator",
+    `Starting autonomous Night Shift session ${initialState.sessionId} (configured duration: ${config.runDurationMinutes} min, actual start: ${actualStartedAt})`,
+    {
+      agentName: "orchestrator",
+      taskId: "session",
+      stage: "startup",
+      status: "started",
+      data: {
+        runDurationMinutes: config.runDurationMinutes,
+        sessionDurationMs: config.sessionDurationMs,
+        shutdownTimeoutMs,
+        startedAt: actualStartedAt,
+        pollIntervalMs,
+        maxConcurrency: config.maxConcurrency
+      }
     }
-  });
+  );
 
   while (true) {
     if (options.signal?.aborted || existsSync(stopSignalPath)) {
@@ -395,11 +440,41 @@ export async function runNightShiftSession(
       recoveryEvents += 1;
     }
 
-    lastSummary = await runNightShift({
+    const cyclePromise = runNightShift({
       ...options,
       resume: shouldResume
     });
-    totalOutcomes.push(...lastSummary.outcomes);
+
+    const remainingUntilExpiry = new Date(currentState.expiresAt).getTime() - Date.now();
+    const graceMs = Math.max(0, remainingUntilExpiry) + shutdownTimeoutMs;
+    let shutdownTimer: NodeJS.Timeout | undefined;
+
+    try {
+      lastSummary = await Promise.race([
+        cyclePromise,
+        new Promise<never>((_resolve, reject) => {
+          shutdownTimer = setTimeout(() => {
+            reject(new Error(`Graceful shutdown timeout (${shutdownTimeoutMs}ms) exceeded while finishing active task.`));
+          }, graceMs);
+        })
+      ]);
+      totalOutcomes.push(...lastSummary.outcomes);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      logger.error("orchestrator", `Cycle ${cyclesExecuted} interrupted during shutdown: ${msg}`, {
+        agentName: "orchestrator",
+        taskId: "session",
+        stage: "shutdown",
+        status: "failed",
+        error: msg
+      });
+      stoppedReason = "session_expired";
+      break;
+    } finally {
+      if (shutdownTimer) {
+        clearTimeout(shutdownTimer);
+      }
+    }
 
     if (options.signal?.aborted || existsSync(stopSignalPath)) {
       stoppedReason = "graceful_stop";
@@ -424,6 +499,9 @@ export async function runNightShiftSession(
     rmSync(stopSignalPath, { force: true });
   }
 
+  const actualEndedAt = new Date().toISOString();
+  const totalExecutionTimeMs = Date.now() - sessionStartMs;
+  store.setStage("completed");
   const finalState = store.loadState() ?? initialState;
   const reportPath = generateMorningReport({
     state: finalState,
@@ -433,12 +511,33 @@ export async function runNightShiftSession(
     processedThisRun: totalOutcomes,
     metrics: {
       recoveryEvents,
-      totalExecutionTimeMs: Date.now() - sessionStartMs
+      totalExecutionTimeMs
     }
   });
 
+  logger.info(
+    "orchestrator",
+    `Night Shift session ${finalState.sessionId} ended (${stoppedReason}). Configured duration: ${config.runDurationMinutes} min | Start: ${actualStartedAt} | End: ${actualEndedAt}`,
+    {
+      agentName: "orchestrator",
+      taskId: "session",
+      stage: "completed",
+      status: "stopped",
+      data: {
+        runDurationMinutes: config.runDurationMinutes,
+        startedAt: actualStartedAt,
+        endedAt: actualEndedAt,
+        totalExecutionTimeMs,
+        stoppedReason
+      }
+    }
+  );
+
   return {
     sessionId: finalState.sessionId,
+    configuredDurationMinutes: config.runDurationMinutes,
+    startedAt: actualStartedAt,
+    endedAt: actualEndedAt,
     cyclesExecuted,
     totalOutcomes,
     recoveryEvents,

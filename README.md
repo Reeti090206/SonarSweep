@@ -104,9 +104,15 @@ npm run check:quality-gate
 # 4. Run TypeScript checks, unit/integration/crash-recovery tests, and coverage
 npm run qa
 
-# 5. Run SonarSweep
+# 5. Run SonarSweep (Windows PowerShell)
 npm start              # Single Night Shift cycle
-npm run night-shift    # 6-hour autonomous session
+
+# 30-minute test run
+$env:RUN_DURATION_MINUTES="30"; npm run night-shift
+
+# 6-hour competition run (360 minutes is also the default)
+$env:RUN_DURATION_MINUTES="360"; npm run night-shift
+
 npm run stop           # Graceful shutdown
 npm run resume         # Resume from last saved checkpoint
 npm run demo           # Live Gemini demo on a temporary Git repo

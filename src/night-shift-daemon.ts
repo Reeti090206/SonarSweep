@@ -14,8 +14,10 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => handleSignal("SIGINT"));
   process.on("SIGTERM", () => handleSignal("SIGTERM"));
 
-  console.log("Starting SonarSweep 6-Hour Autonomous Night Shift...");
-  console.log(`Session duration: ${(config.sessionDurationMs / 3_600_000).toFixed(2)}h | Poll interval: ${(config.pollIntervalMs / 1000).toFixed(0)}s`);
+  console.log("Starting SonarSweep Autonomous Night Shift...");
+  console.log(
+    `Configured duration: ${config.runDurationMinutes} minute(s) | Poll interval: ${(config.pollIntervalMs / 1000).toFixed(0)}s | Shutdown timeout: ${(config.shutdownTimeoutMs / 1000).toFixed(0)}s`
+  );
   console.log("Press Ctrl+C or run `npm run stop` in another terminal for graceful shutdown.");
 
   const summary = await runNightShiftSession({
@@ -25,6 +27,9 @@ async function main(): Promise<void> {
 
   console.log("\nNight Shift Session Ended.");
   console.log(`Session ID: ${summary.sessionId}`);
+  console.log(`Configured duration: ${summary.configuredDurationMinutes} minute(s)`);
+  console.log(`Started: ${summary.startedAt}`);
+  console.log(`Ended: ${summary.endedAt}`);
   console.log(`Cycles executed: ${summary.cyclesExecuted}`);
   console.log(`Issues processed: ${summary.totalOutcomes.length}`);
   console.log(`Stopped reason: ${summary.stoppedReason}`);
