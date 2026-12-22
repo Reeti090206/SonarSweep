@@ -1,0 +1,17 @@
+{
+  "mode": "selected",
+  "allowPrivate": true,
+  "durationMinutes": 10,
+  "maxConcurrency": 2,
+  "repositories": [
+    {
+      "fullName": "Reeti090206/SonarSweep",
+      "url": "https://github.com/Reeti090206/SonarSweep",
+      "sonarQubeProjectKey": "Reeti090206_SonarSweep"
+    },
+    {
+      "fullName": "Reeti090206/PartSync-2",
+      "url": "https://github.com/Reeti090206/PartSync-2"
+    }
+  ]
+}

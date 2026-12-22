@@ -1,14 +1,83 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
+  AggregateRepoSummaryItem,
   AggregateSummaryReport,
   IssueSeverity,
   MultiRepoRunState,
-  RepoJsonReport
+  RepoIssueReportItem,
+  RepoJsonReport,
+  ReportCategoryCounts,
+  ReportOutcomeStatus,
+  ReportSeverityCounts
 } from "../types.js";
 
 export function toRepoReportSlug(fullName: string): string {
   return fullName.toLowerCase().replace(/[^a-z0-9._-]+/g, "--");
+}
+
+export function deriveReportStatus(
+  scanStatus: RepoJsonReport["scanStatus"],
+  sonarQubeVerificationStatus: string,
+  error?: string
+): ReportOutcomeStatus {
+  if (scanStatus === "failed" || Boolean(error)) {
+    return "ERROR";
+  }
+  const normalizedGate = sonarQubeVerificationStatus.toUpperCase();
+  if (normalizedGate === "ERROR" || normalizedGate === "FAILED" || normalizedGate === "FAIL") {
+    return "FAIL";
+  }
+  return "PASS";
+}
+
+export function summarizeIssuesForReport(issues: readonly RepoIssueReportItem[]): {
+  totalIssues: number;
+  severityCounts: ReportSeverityCounts;
+  findingsByCategory: ReportCategoryCounts;
+} {
+  let critical = 0;
+  let high = 0;
+  let medium = 0;
+  let low = 0;
+  let security = 0;
+  let reliability = 0;
+  let maintainability = 0;
+
+  for (const issue of issues) {
+    if (issue.severity === "BLOCKER" || issue.severity === "CRITICAL") critical += 1;
+    else if (issue.severity === "MAJOR") high += 1;
+    else if (issue.severity === "MINOR") medium += 1;
+    else low += 1;
+
+    if (issue.category === "VULNERABILITY") security += 1;
+    else if (issue.category === "BUG") reliability += 1;
+    else maintainability += 1;
+  }
+
+  return {
+    totalIssues: issues.length,
+    severityCounts: { critical, high, medium, low },
+    findingsByCategory: { security, reliability, maintainability }
+  };
+}
+
+function enrichRepoReport(report: RepoJsonReport): RepoJsonReport {
+  const { totalIssues, severityCounts, findingsByCategory } = summarizeIssuesForReport(report.issues);
+  const reportStatus =
+    report.reportStatus ??
+    deriveReportStatus(report.scanStatus, report.sonarQubeVerificationStatus, report.error);
+  const errors =
+    report.errors ?? (report.error ? [report.error] : []);
+
+  return {
+    ...report,
+    reportStatus,
+    totalIssues,
+    severityCounts,
+    findingsByCategory,
+    errors
+  };
 }
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
@@ -22,9 +91,10 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
  * Writes an individual repository JSON report inside runs/multi-repo/<runId>/repos/.
  */
 export function writeRepoJsonReport(runDir: string, report: RepoJsonReport): string {
-  const slug = toRepoReportSlug(report.repoName);
+  const enriched = enrichRepoReport(report);
+  const slug = toRepoReportSlug(enriched.repoName);
   const filePath = path.join(runDir, "repos", `${slug}.json`);
-  writeJsonAtomic(filePath, report);
+  writeJsonAtomic(filePath, enriched);
   return filePath;
 }
 
@@ -53,9 +123,26 @@ export function writeAggregateSummaryReport(
   let testsPassed = 0;
   let testsFailed = 0;
   const qualityGateResults: Record<string, string> = {};
+  const repositories: AggregateRepoSummaryItem[] = [];
+  const errors: Array<{ repoName: string; message: string }> = [];
 
-  for (const repoReport of repoReports) {
+  for (const rawRepoReport of repoReports) {
+    const repoReport = enrichRepoReport(rawRepoReport);
     qualityGateResults[repoReport.repoName] = repoReport.sonarQubeVerificationStatus;
+    repositories.push({
+      repoName: repoReport.repoName,
+      repoUrl: repoReport.repoUrl,
+      scanStatus: repoReport.scanStatus,
+      reportStatus: repoReport.reportStatus!,
+      totalIssues: repoReport.totalIssues!,
+      severityCounts: repoReport.severityCounts!,
+      findingsByCategory: repoReport.findingsByCategory!,
+      sonarQubeVerificationStatus: repoReport.sonarQubeVerificationStatus,
+      ...(repoReport.error ? { error: repoReport.error } : {})
+    });
+    if (repoReport.error) {
+      errors.push({ repoName: repoReport.repoName, message: repoReport.error });
+    }
     for (const issue of repoReport.issues) {
       issuesBySeverity[issue.severity] += 1;
       if (issue.category === "BUG") totalBugsFound += 1;
@@ -68,6 +155,19 @@ export function writeAggregateSummaryReport(
       if (issue.testResult === "failed") testsFailed += 1;
     }
   }
+
+  const totalIssues = totalBugsFound + totalVulnerabilitiesFound + totalCodeSmellsFound;
+  const severityCounts: ReportSeverityCounts = {
+    critical: issuesBySeverity.BLOCKER + issuesBySeverity.CRITICAL,
+    high: issuesBySeverity.MAJOR,
+    medium: issuesBySeverity.MINOR,
+    low: issuesBySeverity.INFO
+  };
+  const findingsByCategory: ReportCategoryCounts = {
+    security: totalVulnerabilitiesFound,
+    reliability: totalBugsFound,
+    maintainability: totalCodeSmellsFound
+  };
 
   const startMs = new Date(state.startedAt).getTime();
   const endMs = new Date(endedAt).getTime();
@@ -86,15 +186,20 @@ export function writeAggregateSummaryReport(
     repositoriesCompleted: state.completedRepos.length,
     repositoriesFailed: state.failedRepos.length,
     repositoriesPending: state.pendingRepos.length,
+    totalIssues,
     totalBugsFound,
     totalVulnerabilitiesFound,
     totalCodeSmellsFound,
+    severityCounts,
+    findingsByCategory,
     issuesBySeverity,
     fixesProposed,
     fixesAttempted,
     testsPassed,
     testsFailed,
-    qualityGateResults
+    qualityGateResults,
+    repositories,
+    errors
   };
 
   const filePath = path.join(runDir, "summary.json");

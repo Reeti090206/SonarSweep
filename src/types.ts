@@ -123,15 +123,47 @@ export interface RepoIssueReportItem {
   readonly branchName?: string;
 }
 
+export type ReportOutcomeStatus = "PASS" | "FAIL" | "ERROR";
+
+export interface ReportSeverityCounts {
+  readonly critical: number;
+  readonly high: number;
+  readonly medium: number;
+  readonly low: number;
+}
+
+export interface ReportCategoryCounts {
+  readonly security: number;
+  readonly reliability: number;
+  readonly maintainability: number;
+}
+
 export interface RepoJsonReport {
   readonly runId: string;
   readonly repoUrl: string;
   readonly repoName: string;
   readonly scanStatus: RepoScanStatus;
+  readonly reportStatus?: ReportOutcomeStatus;
   readonly startedAt: string;
   readonly endedAt: string;
   readonly sonarQubeVerificationStatus: string;
+  readonly totalIssues?: number;
+  readonly severityCounts?: ReportSeverityCounts;
+  readonly findingsByCategory?: ReportCategoryCounts;
   readonly issues: readonly RepoIssueReportItem[];
+  readonly error?: string;
+  readonly errors?: readonly string[];
+}
+
+export interface AggregateRepoSummaryItem {
+  readonly repoName: string;
+  readonly repoUrl: string;
+  readonly scanStatus: RepoScanStatus;
+  readonly reportStatus: ReportOutcomeStatus;
+  readonly totalIssues: number;
+  readonly severityCounts: ReportSeverityCounts;
+  readonly findingsByCategory: ReportCategoryCounts;
+  readonly sonarQubeVerificationStatus: string;
   readonly error?: string;
 }
 
@@ -148,15 +180,20 @@ export interface AggregateSummaryReport {
   readonly repositoriesCompleted: number;
   readonly repositoriesFailed: number;
   readonly repositoriesPending: number;
+  readonly totalIssues?: number;
   readonly totalBugsFound: number;
   readonly totalVulnerabilitiesFound: number;
   readonly totalCodeSmellsFound: number;
+  readonly severityCounts?: ReportSeverityCounts;
+  readonly findingsByCategory?: ReportCategoryCounts;
   readonly issuesBySeverity: Record<IssueSeverity, number>;
   readonly fixesProposed: number;
   readonly fixesAttempted: number;
   readonly testsPassed: number;
   readonly testsFailed: number;
   readonly qualityGateResults: Record<string, string>;
+  readonly repositories?: readonly AggregateRepoSummaryItem[];
+  readonly errors?: readonly { readonly repoName: string; readonly message: string }[];
 }
 
 export interface MultiRepoRunState {

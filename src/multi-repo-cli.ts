@@ -1,5 +1,12 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { loadConfig, loadDotEnv, validateStartupCredentials } from "./config.js";
 import { discoverAccessibleRepositories, parseGitHubRepoUrl } from "./integrations/github.js";
+import {
+  getDefaultMultiRepoConfigPath,
+  loadMultiRepoConfigFile,
+  resolveConfiguredRepos
+} from "./multi-repo-config.js";
 import { listMultiRepoRuns, runMultiRepoNightShift } from "./orchestrator/multi-repo.js";
 import type { RepoScanTarget } from "./types.js";
 import {
@@ -45,13 +52,27 @@ async function main(): Promise<void> {
     return;
   }
 
+  const explicitConfigPath =
+    typeof args.config === "string" ? path.resolve(process.cwd(), args.config) : undefined;
+  const defaultConfigPath = getDefaultMultiRepoConfigPath();
+  const activeConfigFile =
+    explicitConfigPath && existsSync(explicitConfigPath)
+      ? loadMultiRepoConfigFile(explicitConfigPath)
+      : !args.repos && !args.all && existsSync(defaultConfigPath)
+        ? loadMultiRepoConfigFile(defaultConfigPath)
+        : undefined;
+
   if (args.competition) {
     process.env.COMPETITION_MODE = "true";
   } else if (args.duration && typeof args.duration === "string") {
     process.env.RUN_DURATION_MINUTES = args.duration;
+  } else if (activeConfigFile?.durationMinutes) {
+    process.env.RUN_DURATION_MINUTES = String(activeConfigFile.durationMinutes);
   }
   if (args.concurrency && typeof args.concurrency === "string") {
     process.env.SONARSWEEP_MAX_CONCURRENCY = args.concurrency;
+  } else if (activeConfigFile?.maxConcurrency) {
+    process.env.SONARSWEEP_MAX_CONCURRENCY = String(activeConfigFile.maxConcurrency);
   }
 
   const config = loadConfig();
@@ -72,6 +93,7 @@ async function main(): Promise<void> {
 
   if (args.detach) {
     const forwardArgs: string[] = [];
+    if (typeof args.config === "string") forwardArgs.push("--config", args.config);
     if (typeof args.repos === "string") forwardArgs.push("--repos", args.repos);
     if (args.all) forwardArgs.push("--all");
     if (args.resume) forwardArgs.push("--resume");
@@ -112,6 +134,8 @@ async function main(): Promise<void> {
         }
         selectedRepos.push(match);
       }
+    } else if (activeConfigFile) {
+      selectedRepos = resolveConfiguredRepos(activeConfigFile, accessible);
     } else if (config.githubOwner && config.githubRepo) {
       const fullName = `${config.githubOwner}/${config.githubRepo}`;
       selectedRepos = [
