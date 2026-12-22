@@ -1,13 +1,19 @@
 import { agent, runAgent, type DefineAgentOptions } from "@future-agi/omega-sdk";
 import { fetchSonarQubeIssues } from "../integrations/sonarqube.js";
+import { withExponentialBackoff } from "../utils/retry.js";
 import { stripMarkdownCodeFence } from "../utils/text.js";
 import type { IssueCategory, IssueSeverity, PrioritizedIssue, SonarIssue } from "../types.js";
 
 export type OmegaRunFn = (agentDef: ReturnType<typeof agent>, prompt: string) => Promise<string>;
 
 export const defaultOmegaRunFn: OmegaRunFn = async (agentDef, prompt) => {
-  const result = await runAgent(agentDef, prompt);
-  return typeof result.content === "string" ? result.content : JSON.stringify(result.content);
+  return withExponentialBackoff(
+    async () => {
+      const result = await runAgent(agentDef, prompt);
+      return typeof result.content === "string" ? result.content : JSON.stringify(result.content);
+    },
+    { maxRetries: 3, baseDelayMs: 2000, maxDelayMs: 15_000 }
+  );
 };
 
 export interface SonarScoutOptions {

@@ -461,15 +461,17 @@ export async function runNightShiftSession(
       totalOutcomes.push(...lastSummary.outcomes);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      logger.error("orchestrator", `Cycle ${cyclesExecuted} interrupted during shutdown: ${msg}`, {
+      logger.error("orchestrator", `Cycle ${cyclesExecuted} failed; continuing session until duration expires: ${msg}`, {
         agentName: "orchestrator",
         taskId: "session",
-        stage: "shutdown",
+        stage: "executing",
         status: "failed",
         error: msg
       });
-      stoppedReason = "session_expired";
-      break;
+      if (msg.includes("Graceful shutdown timeout")) {
+        stoppedReason = "session_expired";
+        break;
+      }
     } finally {
       if (shutdownTimer) {
         clearTimeout(shutdownTimer);

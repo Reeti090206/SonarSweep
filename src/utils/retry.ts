@@ -49,6 +49,9 @@ export function isRetryableError(error: unknown): boolean {
       msg.includes("http 429") ||
       msg.includes("http 502") ||
       msg.includes("http 503") ||
+      msg.includes("503") ||
+      msg.includes("unavailable") ||
+      msg.includes("high demand") ||
       msg.includes("http 504")
     );
   }
