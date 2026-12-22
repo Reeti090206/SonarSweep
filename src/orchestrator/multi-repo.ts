@@ -35,6 +35,7 @@ export interface MultiRepoRunOptions {
   readonly retryFailedOnly?: boolean;
   readonly maxConcurrency?: number;
   readonly maxCycles?: number;
+  readonly continuous?: boolean;
   readonly pollIntervalMs?: number;
   readonly multiRepoBaseDir?: string;
   readonly signal?: AbortSignal;
@@ -216,6 +217,15 @@ export async function runMultiRepoNightShift(
     const repoWorkspaceDir = path.join(runDir, "workspaces", repoSlug, "repo");
 
     try {
+      const repoGitHubToken =
+        (target.githubTokenEnv ? process.env[target.githubTokenEnv]?.trim() : undefined) ||
+        config.githubToken;
+      const repoSonarToken =
+        (target.sonarQubeTokenEnv ? process.env[target.sonarQubeTokenEnv]?.trim() : undefined) ||
+        config.sonarQubeToken;
+      const repoSonarUrl = target.sonarQubeUrl ?? config.sonarQubeUrl;
+      const repoSonarOrg = target.sonarQubeOrganization ?? config.sonarQubeOrganization;
+
       const localRepoPath = target.localPath
         ? target.localPath
         : options.prepareRepoCheckout
@@ -225,16 +235,20 @@ export async function runMultiRepoNightShift(
                 repoUrl: target.htmlUrl,
                 workspaceDir: repoWorkspaceDir,
                 baseBranch: target.defaultBranch,
-                token: config.githubToken
+                token: repoGitHubToken
               },
               options.gitRunner
             );
 
       const repoConfig: SonarSweepConfig = {
         ...config,
+        githubToken: repoGitHubToken,
         githubRepoUrl: target.htmlUrl,
         githubOwner: target.owner,
         githubRepo: target.repo,
+        sonarQubeUrl: repoSonarUrl,
+        sonarQubeToken: repoSonarToken,
+        sonarQubeOrganization: repoSonarOrg,
         sonarQubeProjectKey: target.sonarQubeProjectKey ?? `${target.owner}_${target.repo}`,
         targetRepo: localRepoPath,
         baseBranch: target.defaultBranch,
@@ -244,6 +258,22 @@ export async function runMultiRepoNightShift(
         storageDir: repoStorageDir,
         workspacesDir: repoWorkspaceDir
       };
+
+      const qualityGate = options.fetchQualityGateForRepo
+        ? await options.fetchQualityGateForRepo(target)
+        : await fetchSonarQubeQualityGate({
+            baseUrl: repoConfig.sonarQubeUrl,
+            token: repoConfig.sonarQubeToken,
+            projectKey: repoConfig.sonarQubeProjectKey
+          });
+
+      if (qualityGate.status === "UNAVAILABLE") {
+        throw new Error(
+          qualityGate.error
+            ? `SonarQube verification unavailable for ${repoConfig.sonarQubeProjectKey}: ${qualityGate.error}`
+            : `SonarQube verification unavailable for ${repoConfig.sonarQubeProjectKey}.`
+        );
+      }
 
       let fetchedIssues: SonarIssue[] = [];
       const nightShiftSummary = await runNightShift({
@@ -267,14 +297,6 @@ export async function runMultiRepoNightShift(
 
       const repoStore = new NightShiftStateStore(repoStorageDir);
       const repoState = repoStore.loadState();
-
-      const qualityGate = options.fetchQualityGateForRepo
-        ? await options.fetchQualityGateForRepo(target)
-        : await fetchSonarQubeQualityGate({
-            baseUrl: repoConfig.sonarQubeUrl,
-            token: repoConfig.sonarQubeToken,
-            projectKey: repoConfig.sonarQubeProjectKey
-          });
 
       const outcomeByKey = new Map(nightShiftSummary.outcomes.map((o) => [o.issueKey, o]));
       const issueItems: RepoIssueReportItem[] = fetchedIssues.map((issue) => {
@@ -409,7 +431,7 @@ export async function runMultiRepoNightShift(
     );
     await Promise.all(workers);
 
-    if (!config.competitionMode) {
+    if (!config.competitionMode && !options.continuous) {
       break;
     }
     if (options.signal?.aborted || existsSync(stopSignalPath)) {

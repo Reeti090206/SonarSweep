@@ -166,12 +166,18 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => controller.abort());
   process.on("SIGTERM", () => controller.abort());
 
+  const continuous = Boolean(
+    config.competitionMode ||
+      (!args.once && (args.continuous || args.duration || activeConfigFile?.durationMinutes))
+  );
+
   const result = await runMultiRepoNightShift({
     config,
     repos: selectedRepos,
     runId: targetRunId,
     resume: Boolean(args.resume),
     retryFailedOnly: Boolean(args["retry-failed"]),
+    continuous,
     signal: controller.signal
   });
 

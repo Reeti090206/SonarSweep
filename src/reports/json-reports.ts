@@ -21,10 +21,15 @@ export function deriveReportStatus(
   sonarQubeVerificationStatus: string,
   error?: string
 ): ReportOutcomeStatus {
-  if (scanStatus === "failed" || Boolean(error)) {
+  const normalizedGate = sonarQubeVerificationStatus.toUpperCase();
+  if (
+    scanStatus === "failed" ||
+    Boolean(error) ||
+    normalizedGate === "UNAVAILABLE" ||
+    normalizedGate === "UNKNOWN"
+  ) {
     return "ERROR";
   }
-  const normalizedGate = sonarQubeVerificationStatus.toUpperCase();
   if (normalizedGate === "ERROR" || normalizedGate === "FAILED" || normalizedGate === "FAIL") {
     return "FAIL";
   }
@@ -140,8 +145,13 @@ export function writeAggregateSummaryReport(
       sonarQubeVerificationStatus: repoReport.sonarQubeVerificationStatus,
       ...(repoReport.error ? { error: repoReport.error } : {})
     });
-    if (repoReport.error) {
-      errors.push({ repoName: repoReport.repoName, message: repoReport.error });
+    const errorMessage =
+      repoReport.error ??
+      (repoReport.reportStatus === "ERROR"
+        ? `SonarQube verification status: ${repoReport.sonarQubeVerificationStatus}`
+        : undefined);
+    if (errorMessage) {
+      errors.push({ repoName: repoReport.repoName, message: errorMessage });
     }
     for (const issue of repoReport.issues) {
       issuesBySeverity[issue.severity] += 1;

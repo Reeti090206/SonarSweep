@@ -105,6 +105,10 @@ export interface RepoScanTarget {
   readonly defaultBranch: string;
   readonly isPrivate?: boolean;
   readonly sonarQubeProjectKey?: string;
+  readonly sonarQubeUrl?: string;
+  readonly sonarQubeOrganization?: string;
+  readonly sonarQubeTokenEnv?: string;
+  readonly githubTokenEnv?: string;
   readonly localPath?: string;
 }
 

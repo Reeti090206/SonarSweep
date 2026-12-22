@@ -1,7 +1,7 @@
 {
   "mode": "selected",
   "allowPrivate": true,
-  "durationMinutes": 10,
+  "durationMinutes": 360,
   "maxConcurrency": 2,
   "repositories": [
     {
@@ -10,8 +10,64 @@
       "sonarQubeProjectKey": "Reeti090206_SonarSweep"
     },
     {
+      "fullName": "Reeti090206/Smart-Text-Summarizer",
+      "url": "https://github.com/Reeti090206/Smart-Text-Summarizer",
+      "sonarQubeProjectKey": "Reeti090206_Smart-Text-Summarizer"
+    },
+    {
       "fullName": "Reeti090206/PartSync-2",
-      "url": "https://github.com/Reeti090206/PartSync-2"
+      "url": "https://github.com/Reeti090206/PartSync-2",
+      "sonarQubeProjectKey": "Reeti090206_PartSync-2"
+    },
+    {
+      "fullName": "Reeti090206/WaterWatch-model",
+      "url": "https://github.com/Reeti090206/WaterWatch-model",
+      "sonarQubeProjectKey": "Reeti090206_WaterWatch-model"
+    },
+    {
+      "fullName": "Reeti090206/DP-TA2",
+      "url": "https://github.com/Reeti090206/DP-TA2",
+      "sonarQubeProjectKey": "Reeti090206_DP-TA2"
+    },
+    {
+      "fullName": "Reeti090206/CC_Template-",
+      "url": "https://github.com/Reeti090206/CC_Template-",
+      "sonarQubeProjectKey": "Reeti090206_CC_Template-"
+    },
+    {
+      "fullName": "Reeti090206/ASL-Project",
+      "url": "https://github.com/Reeti090206/ASL-Project",
+      "sonarQubeProjectKey": "Reeti090206_ASL-Project"
+    },
+    {
+      "fullName": "Reeti090206/ChronoDB-Lab",
+      "url": "https://github.com/Reeti090206/ChronoDB-Lab",
+      "sonarQubeProjectKey": "Reeti090206_ChronoDB-Lab"
+    },
+    {
+      "fullName": "Reeti090206/MemoMind",
+      "url": "https://github.com/Reeti090206/MemoMind",
+      "sonarQubeProjectKey": "Reeti090206_MemoMind"
+    },
+    {
+      "fullName": "Reeti090206/ACM_Nagpur",
+      "url": "https://github.com/Reeti090206/ACM_Nagpur",
+      "sonarQubeProjectKey": "Reeti090206_ACM_Nagpur"
+    },
+    {
+      "fullName": "Reeti090206/JESP",
+      "url": "https://github.com/Reeti090206/JESP",
+      "sonarQubeProjectKey": "Reeti090206_JESP"
+    },
+    {
+      "fullName": "Reeti090206/Ecothon",
+      "url": "https://github.com/Reeti090206/Ecothon",
+      "sonarQubeProjectKey": "Reeti090206_Ecothon"
+    },
+    {
+      "fullName": "Reeti090206/A1_B2_34-DAA_Lab",
+      "url": "https://github.com/Reeti090206/A1_B2_34-DAA_Lab",
+      "sonarQubeProjectKey": "Reeti090206_A1_B2_34-DAA_Lab"
     }
   ]
 }

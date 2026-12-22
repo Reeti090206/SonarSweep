@@ -9,6 +9,10 @@ export interface MultiRepoEntryConfig {
   readonly fullName?: string;
   readonly url?: string;
   readonly sonarQubeProjectKey?: string;
+  readonly sonarQubeUrl?: string;
+  readonly sonarQubeOrganization?: string;
+  readonly sonarQubeTokenEnv?: string;
+  readonly githubTokenEnv?: string;
   readonly defaultBranch?: string;
   readonly includePrivate?: boolean;
 }
@@ -109,7 +113,15 @@ export function resolveConfiguredRepos(
       defaultBranch: entry.defaultBranch?.trim() || match.defaultBranch,
       ...(entry.sonarQubeProjectKey?.trim()
         ? { sonarQubeProjectKey: entry.sonarQubeProjectKey.trim() }
-        : {})
+        : {}),
+      ...(entry.sonarQubeUrl?.trim() ? { sonarQubeUrl: entry.sonarQubeUrl.trim() } : {}),
+      ...(entry.sonarQubeOrganization?.trim()
+        ? { sonarQubeOrganization: entry.sonarQubeOrganization.trim() }
+        : {}),
+      ...(entry.sonarQubeTokenEnv?.trim()
+        ? { sonarQubeTokenEnv: entry.sonarQubeTokenEnv.trim() }
+        : {}),
+      ...(entry.githubTokenEnv?.trim() ? { githubTokenEnv: entry.githubTokenEnv.trim() } : {})
     });
   }
 

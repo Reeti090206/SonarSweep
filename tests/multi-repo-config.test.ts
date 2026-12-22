@@ -221,4 +221,118 @@ describe("Multi-repository configuration & consolidated JSON reports", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("never marks UNAVAILABLE SonarQube verification as PASS and isolates failures across repos", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-mrunavail-"));
+    try {
+      const repoA = path.join(tmpDir, "repo-a");
+      const repoB = path.join(tmpDir, "repo-b");
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+      const baseConfig = loadConfig({}, tmpDir);
+
+      const result = await runMultiRepoNightShift({
+        config: { ...baseConfig, competitionMode: false, runDurationMinutes: 10 },
+        repos: [
+          {
+            fullName: "owner/verified-repo",
+            owner: "owner",
+            repo: "verified-repo",
+            htmlUrl: "https://github.com/owner/verified-repo",
+            defaultBranch: "main",
+            sonarQubeProjectKey: "owner_verified-repo"
+          },
+          {
+            fullName: "owner/unregistered-repo",
+            owner: "owner",
+            repo: "unregistered-repo",
+            htmlUrl: "https://github.com/owner/unregistered-repo",
+            defaultBranch: "main",
+            sonarQubeProjectKey: "owner_unregistered-repo"
+          }
+        ],
+        runId: "multi-test-unavailable",
+        multiRepoBaseDir: path.join(tmpDir, "multi-repo"),
+        prepareRepoCheckout: async (repo) => (repo.repo === "verified-repo" ? repoA : repoB),
+        fetchIssuesForRepo: async () => [],
+        fetchQualityGateForRepo: async (repo) =>
+          repo.repo === "verified-repo"
+            ? { projectKey: "owner_verified-repo", status: "OK", conditions: [] }
+            : { projectKey: "owner_unregistered-repo", status: "UNAVAILABLE", error: "HTTP 404 Not Found" }
+      });
+
+      assert.equal(result.summary.repositoriesCompleted, 1);
+      assert.equal(result.summary.repositoriesFailed, 1);
+      assert.equal(result.summary.errors?.length, 1);
+      assert.equal(result.summary.errors?.[0].repoName, "owner/unregistered-repo");
+      assert.ok(result.summary.errors?.[0].message.includes("HTTP 404"));
+
+      const verifiedReport = JSON.parse(
+        readFileSync(path.join(result.runDir, "repos", "owner--verified-repo.json"), "utf8")
+      ) as RepoJsonReport;
+      assert.equal(verifiedReport.scanStatus, "completed");
+      assert.equal(verifiedReport.reportStatus, "PASS");
+
+      const unverifiedReport = JSON.parse(
+        readFileSync(path.join(result.runDir, "repos", "owner--unregistered-repo.json"), "utf8")
+      ) as RepoJsonReport;
+      assert.equal(unverifiedReport.scanStatus, "failed");
+      assert.equal(unverifiedReport.reportStatus, "ERROR");
+      assert.equal(unverifiedReport.sonarQubeVerificationStatus, "UNAVAILABLE");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports per-repo SonarQube/GitHub config and repeated continuous cycles", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-mrcont-"));
+    try {
+      const cfgPath = path.join(tmpDir, "sonarsweep.repos.json");
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          mode: "selected",
+          allowPrivate: true,
+          repositories: [
+            {
+              fullName: "owner/repo-alpha",
+              sonarQubeProjectKey: "custom_key",
+              sonarQubeUrl: "https://sonar.example.com",
+              sonarQubeOrganization: "custom-org",
+              sonarQubeTokenEnv: "CUSTOM_SONAR_TOKEN",
+              githubTokenEnv: "CUSTOM_GH_TOKEN"
+            }
+          ]
+        }),
+        "utf8"
+      );
+      const resolved = resolveConfiguredRepos(loadMultiRepoConfigFile(cfgPath), SAMPLE_DISCOVERED);
+      assert.equal(resolved[0].sonarQubeUrl, "https://sonar.example.com");
+      assert.equal(resolved[0].sonarQubeOrganization, "custom-org");
+      assert.equal(resolved[0].sonarQubeTokenEnv, "CUSTOM_SONAR_TOKEN");
+      assert.equal(resolved[0].githubTokenEnv, "CUSTOM_GH_TOKEN");
+
+      const repoA = path.join(tmpDir, "repo-a");
+      mkdirSync(repoA, { recursive: true });
+      const baseConfig = loadConfig({}, tmpDir);
+
+      const multiCycle = await runMultiRepoNightShift({
+        config: { ...baseConfig, competitionMode: false, runDurationMinutes: 5 },
+        repos: resolved,
+        runId: "multi-test-continuous",
+        multiRepoBaseDir: path.join(tmpDir, "multi-repo"),
+        continuous: true,
+        maxCycles: 2,
+        pollIntervalMs: 10,
+        prepareRepoCheckout: async () => repoA,
+        fetchIssuesForRepo: async () => [],
+        fetchQualityGateForRepo: async () => ({ projectKey: "custom_key", status: "OK", conditions: [] })
+      });
+
+      assert.equal(multiCycle.summary.cyclesExecuted, 2);
+      assert.equal(multiCycle.summary.repositoriesCompleted, 1);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
