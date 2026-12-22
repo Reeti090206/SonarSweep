@@ -5,6 +5,8 @@ import { trimTrailingSlashes } from "./utils/text.js";
 
 export interface SonarSweepConfig {
   readonly model: string;
+  readonly fallbackModel?: string;
+  readonly firstByteTimeoutMs: number;
   readonly geminiApiKey?: string;
   readonly sonarQubeUrl: string;
   readonly sonarQubeToken?: string;
@@ -36,7 +38,9 @@ export interface SonarSweepConfig {
 
 const DEFAULT_RUN_DURATION_MINUTES = 360; // 6 hours
 const DEFAULT_SESSION_MS = DEFAULT_RUN_DURATION_MINUTES * 60 * 1000;
-const DEFAULT_MODEL = "google:gemini-2.5-flash";
+const DEFAULT_MODEL = "google:gemini-3.5-flash-lite";
+const DEFAULT_FALLBACK_MODEL = "google:gemini-3.5-flash-lite";
+const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 180_000;
 
 /**
  * Loads key=value pairs from a local .env file into process.env using dotenv
@@ -109,8 +113,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SonarSweepConf
       ? (runDurationMinutes as number) * 60_000
       : parsePositiveInt(env.SONARSWEEP_SESSION_MS, DEFAULT_SESSION_MS, "SONARSWEEP_SESSION_MS");
 
+  const firstByteTimeoutMs = parsePositiveInt(
+    env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS,
+    DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+    "OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS"
+  );
+  if (process.env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS === undefined) {
+    process.env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS = String(firstByteTimeoutMs);
+  }
+
   return {
     model: env.OMEGA_MODEL?.trim() || DEFAULT_MODEL,
+    fallbackModel: env.OMEGA_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL,
+    firstByteTimeoutMs,
     geminiApiKey: env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || undefined,
     sonarQubeUrl: trimTrailingSlashes(env.SONARQUBE_URL?.trim() || "http://localhost:9000"),
     sonarQubeToken: env.SONARQUBE_TOKEN?.trim() || undefined,

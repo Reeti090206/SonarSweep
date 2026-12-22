@@ -244,4 +244,51 @@ describe("Phase 7: Night Shift autonomous session (accelerated test)", () => {
       rmSync(tempWorkspace, { recursive: true, force: true });
     }
   });
+
+  it("does not count failed cycles as successful and continues competition mode after model failure", async () => {
+    const tempWorkspace = mkdtempSync(path.join(os.tmpdir(), "sonarsweep-fail-cycle-"));
+    const repoDir = path.join(tempWorkspace, "repo");
+    const runsDir = path.join(tempWorkspace, "runs");
+    const reportsDir = path.join(tempWorkspace, "reports");
+
+    try {
+      mkdirSync(path.join(repoDir, "src"), { recursive: true });
+      writeFileSync(path.join(repoDir, "src", "service.ts"), "export const ok = true;\n");
+
+      const baseConfig = loadConfig({
+        COMPETITION_MODE: "true",
+        SONARSWEEP_TARGET_REPO: repoDir,
+        SONARSWEEP_POLL_INTERVAL_MS: "15"
+      });
+      const config = {
+        ...baseConfig,
+        runsDir,
+        reportsDir,
+        storageDir: path.join(runsDir, "state")
+      };
+
+      let cycleAttempt = 0;
+      const summary = await runNightShiftSession({
+        config,
+        pollIntervalMs: 15,
+        maxCycles: 1,
+        fetchIssues: async () => {
+          cycleAttempt += 1;
+          if (cycleAttempt === 1) {
+            throw new Error("Model stream stalled: Model provider sent no first byte within 60 seconds");
+          }
+          return [];
+        },
+        runModel: async () => JSON.stringify({ summary: "No issues", rationales: {} })
+      });
+
+      assert.equal(cycleAttempt, 2);
+      assert.equal(summary.cyclesExecuted, 1);
+      assert.equal(summary.stoppedReason, "max_cycles");
+      const logText = readFileSync(summary.logFilePath, "utf8");
+      assert.ok(logText.includes("not counted as completed cycle; failedCycles=1"));
+    } finally {
+      rmSync(tempWorkspace, { recursive: true, force: true });
+    }
+  });
 });

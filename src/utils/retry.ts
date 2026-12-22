@@ -39,6 +39,10 @@ export function isRetryableError(error: unknown): boolean {
     return true;
   }
   if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "MODEL_STREAM_STALLED") {
+      return true;
+    }
     const msg = error.message.toLowerCase();
     return (
       msg.includes("econnreset") ||
@@ -46,6 +50,8 @@ export function isRetryableError(error: unknown): boolean {
       msg.includes("enotfound") ||
       msg.includes("fetch failed") ||
       msg.includes("network") ||
+      msg.includes("model stream stalled") ||
+      msg.includes("firstbytetimeoutms") ||
       msg.includes("http 429") ||
       msg.includes("http 502") ||
       msg.includes("http 503") ||

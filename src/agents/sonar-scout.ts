@@ -6,15 +6,86 @@ import type { IssueCategory, IssueSeverity, PrioritizedIssue, SonarIssue } from 
 
 export type OmegaRunFn = (agentDef: ReturnType<typeof agent>, prompt: string) => Promise<string>;
 
-export const defaultOmegaRunFn: OmegaRunFn = async (agentDef, prompt) => {
-  return withExponentialBackoff(
-    async () => {
-      const result = await runAgent(agentDef, prompt);
-      return typeof result.content === "string" ? result.content : JSON.stringify(result.content);
-    },
-    { maxRetries: 3, baseDelayMs: 2000, maxDelayMs: 15_000 }
-  );
-};
+export interface ModelCallOptions {
+  readonly fallbackModel?: string;
+  readonly firstByteTimeoutMs?: number;
+  readonly maxRetries?: number;
+  readonly baseDelayMs?: number;
+  readonly onEvent?: (event: {
+    readonly level: "info" | "warn" | "error";
+    readonly message: string;
+    readonly error?: string;
+  }) => void;
+}
+
+export function createResilientOmegaRunFn(options: ModelCallOptions = {}): OmegaRunFn {
+  return async (agentDef, prompt) => {
+    const firstByteMs = options.firstByteTimeoutMs ?? 180_000;
+    if (!process.env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS) {
+      process.env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS = String(firstByteMs);
+    }
+
+    const invokeModel = async (targetAgent: ReturnType<typeof agent>) => {
+      return withExponentialBackoff(
+        async () => {
+          const result = await runAgent(targetAgent, prompt);
+          return typeof result.content === "string" ? result.content : JSON.stringify(result.content);
+        },
+        {
+          maxRetries: options.maxRetries ?? 2,
+          baseDelayMs: options.baseDelayMs ?? 2000,
+          maxDelayMs: 15_000,
+          onRetry: (attempt, delayMs, err) => {
+            options.onEvent?.({
+              level: "warn",
+              message: `Model ${targetAgent.spec.model} retry ${attempt} after ${delayMs}ms`,
+              error: err instanceof Error ? err.message : String(err)
+            });
+          }
+        }
+      );
+    };
+
+    try {
+      const text = await invokeModel(agentDef);
+      options.onEvent?.({
+        level: "info",
+        message: `Model ${agentDef.spec.model} responded successfully (${text.length} chars).`
+      });
+      return text;
+    } catch (primaryError) {
+      const primaryMsg = primaryError instanceof Error ? primaryError.message : String(primaryError);
+      options.onEvent?.({
+        level: "error",
+        message: `Primary model ${agentDef.spec.model} failed after retries`,
+        error: primaryMsg
+      });
+
+      const fallback = options.fallbackModel;
+      if (fallback && fallback !== agentDef.spec.model) {
+        options.onEvent?.({
+          level: "warn",
+          message: `Switching to fallback model ${fallback}`
+        });
+        const fallbackAgent = agent({
+          name: agentDef.spec.name,
+          instructions: agentDef.spec.instructions,
+          model: fallback
+        });
+        const text = await invokeModel(fallbackAgent);
+        options.onEvent?.({
+          level: "info",
+          message: `Fallback model ${fallback} responded successfully (${text.length} chars).`
+        });
+        return text;
+      }
+
+      throw primaryError;
+    }
+  };
+}
+
+export const defaultOmegaRunFn: OmegaRunFn = createResilientOmegaRunFn();
 
 export interface SonarScoutOptions {
   readonly model: string;

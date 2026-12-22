@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { loadConfig, redactSecrets, validateStartupCredentials } from "../src/config.js";
 
 describe("SonarSweep configuration", () => {
-  it("loads safe defaults including a 6-hour (360-minute) session window", () => {
+  it("loads safe defaults including a 6-hour (360-minute) session window and 180s first-byte timeout", () => {
     const config = loadConfig({});
-    assert.equal(config.model, "google:gemini-2.5-flash");
+    assert.equal(config.model, "google:gemini-3.5-flash-lite");
+    assert.equal(config.fallbackModel, "google:gemini-3.5-flash-lite");
+    assert.equal(config.firstByteTimeoutMs, 180_000);
     assert.equal(config.runDurationMinutes, 360);
     assert.equal(config.sessionDurationMs, 6 * 60 * 60 * 1000);
     assert.equal(config.maxIssuesPerCycle, 5);

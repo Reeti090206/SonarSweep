@@ -14,7 +14,7 @@ import {
   type JsonObject
 } from "@future-agi/omega-core";
 import { runFixPlanner } from "../agents/fix-planner.js";
-import { runSonarScout, type OmegaRunFn } from "../agents/sonar-scout.js";
+import { createResilientOmegaRunFn, runSonarScout, type OmegaRunFn } from "../agents/sonar-scout.js";
 import {
   runTirionWorker,
   type TestCommandRunner,
@@ -30,6 +30,7 @@ import type { FixPlan, IssueOutcomeRecord, PrioritizedIssue, SonarIssue } from "
 export interface NightShiftRunOptions {
   readonly config: SonarSweepConfig;
   readonly resume?: boolean;
+  readonly keepSessionOpen?: boolean;
   readonly maxIterations?: number;
   readonly maxModelCalls?: number;
   readonly maxRetries?: number;
@@ -146,15 +147,29 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
   const maxModelCalls = options.maxModelCalls ?? maxIterations * 2 + 2;
   let modelCallsUsed = 0;
 
-  const trackedRunModel: OmegaRunFn | undefined = options.runModel
-    ? async (agentDef, prompt) => {
-        if (modelCallsUsed >= maxModelCalls) {
-          throw new Error(`Model call budget exceeded (${maxModelCalls}).`);
-        }
-        modelCallsUsed += 1;
-        return options.runModel!(agentDef, prompt);
+  const baseRunModel =
+    options.runModel ??
+    createResilientOmegaRunFn({
+      fallbackModel: config.fallbackModel,
+      firstByteTimeoutMs: config.firstByteTimeoutMs,
+      onEvent: (ev) => {
+        logger.log(ev.level, "gemini-provider", ev.message, {
+          agentName: "gemini-provider",
+          taskId: "model-call",
+          stage: "executing",
+          status: ev.level === "error" ? "failed" : ev.level === "warn" ? "running" : "succeeded",
+          ...(ev.error ? { error: ev.error } : {})
+        });
       }
-    : undefined;
+    });
+
+  const trackedRunModel: OmegaRunFn = async (agentDef, prompt) => {
+    if (modelCallsUsed >= maxModelCalls) {
+      throw new Error(`Model call budget exceeded (${maxModelCalls}).`);
+    }
+    modelCallsUsed += 1;
+    return baseRunModel(agentDef, prompt);
+  };
 
   let issuesToProcess: readonly PrioritizedIssue[] = [];
   let scoutSummary = "Resumed pending queue from last saved checkpoint.";
@@ -314,7 +329,9 @@ export async function runNightShift(options: NightShiftRunOptions): Promise<Nigh
     scoutSummary,
     processedThisRun: outcomes
   });
-  store.setStage("completed");
+  if (!options.keepSessionOpen) {
+    store.setStage("completed");
+  }
 
   logger.info("report", `Morning report written to ${reportPath}`);
 
@@ -390,6 +407,7 @@ export async function runNightShiftSession(
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? config.shutdownTimeoutMs;
 
   let cyclesExecuted = 0;
+  let failedCycles = 0;
   let recoveryEvents = initialState.pendingIssues.length > 0 ? 1 : 0;
   const totalOutcomes: IssueOutcomeRecord[] = [];
   let lastSummary: NightShiftRunSummary | undefined;
@@ -438,15 +456,16 @@ export async function runNightShiftSession(
       break;
     }
 
-    cyclesExecuted += 1;
-    const shouldResume = cyclesExecuted === 1 && currentState.pendingIssues.length > 0;
+    const cycleNumber = cyclesExecuted + failedCycles + 1;
+    const shouldResume = cycleNumber === 1 && currentState.pendingIssues.length > 0;
     if (shouldResume) {
       recoveryEvents += 1;
     }
 
     const cyclePromise = runNightShift({
       ...options,
-      resume: shouldResume
+      resume: shouldResume,
+      keepSessionOpen: true
     });
 
     let shutdownTimer: NodeJS.Timeout | undefined;
@@ -466,10 +485,18 @@ export async function runNightShiftSession(
       } else {
         lastSummary = await cyclePromise;
       }
+      cyclesExecuted += 1;
       totalOutcomes.push(...lastSummary.outcomes);
+      logger.info("orchestrator", `Cycle ${cycleNumber} succeeded (total successful cycles: ${cyclesExecuted})`, {
+        agentName: "orchestrator",
+        taskId: "session",
+        stage: "executing",
+        status: "succeeded"
+      });
     } catch (error) {
+      failedCycles += 1;
       const msg = error instanceof Error ? error.message : String(error);
-      logger.error("orchestrator", `Cycle ${cyclesExecuted} failed; continuing session: ${msg}`, {
+      logger.error("orchestrator", `Cycle ${cycleNumber} failed (not counted as completed cycle; failedCycles=${failedCycles}): ${msg}`, {
         agentName: "orchestrator",
         taskId: "session",
         stage: "executing",
@@ -515,7 +542,9 @@ export async function runNightShiftSession(
   const actualEndedAt = new Date().toISOString();
   const totalExecutionTimeMs = Date.now() - sessionStartMs;
   const reachedSixHours = totalExecutionTimeMs >= 6 * 60 * 60 * 1000;
-  store.setStage("completed");
+  if (!options.keepSessionOpen) {
+    store.setStage("completed");
+  }
   const finalState = store.loadState() ?? initialState;
   const reportPath = generateMorningReport({
     state: finalState,
