@@ -27,3 +27,21 @@ export function stripMarkdownCodeFence(raw: string): string {
   }
   return text.trim();
 }
+
+/**
+ * Sanitizes untrusted values before writing them to logs to prevent log injection
+ * (removes CR, LF, and other ASCII control characters).
+ */
+export function sanitizeLogValue(value: unknown): string {
+  const raw = value === null || value === undefined ? "" : String(value);
+  let cleaned = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      cleaned += " ";
+    } else {
+      cleaned += raw[i];
+    }
+  }
+  return cleaned;
+}

@@ -46,6 +46,17 @@
     button.secondary { background: #263253; }
     button.danger { background: var(--err); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
     select, input[type="number"] {
       background: #0d1427;
       color: var(--text);
@@ -110,7 +121,7 @@
       <div class="row">
         <button class="secondary" onclick="toggleAllRepos(true)">Select All Accessible</button>
         <button class="secondary" onclick="toggleAllRepos(false)">Clear Selection</button>
-        <label>Duration:
+        <label for="durationPreset">Duration:
           <select id="durationPreset" onchange="syncCustomDuration()">
             <option value="30">30 minutes</option>
             <option value="60">1 hour</option>
@@ -118,8 +129,9 @@
             <option value="custom">Custom (&gt;= 360 min)</option>
           </select>
         </label>
-        <input id="customDuration" type="number" min="1" value="360" style="width:110px;display:none" />
-        <label>Concurrency:
+        <label for="customDuration" class="sr-only">Custom duration in minutes</label>
+        <input id="customDuration" type="number" min="1" value="360" aria-label="Custom duration in minutes" style="width:110px;display:none" />
+        <label for="concurrency">Concurrency:
           <input id="concurrency" type="number" min="1" max="8" value="1" style="width:70px" />
         </label>
         <button onclick="startMultiRepoRun()">Start Autonomous Run</button>
@@ -131,7 +143,8 @@
       <div class="card">
         <h2>2. Live Run Progress</h2>
         <div class="row" style="margin-bottom: 10px;">
-          <select id="runSelect" onchange="loadSelectedRun()"></select>
+          <label for="runSelect" class="sr-only">Select run</label>
+          <select id="runSelect" aria-label="Select run" onchange="loadSelectedRun()"></select>
           <button class="secondary" onclick="resumeRun()">Resume</button>
           <button class="secondary" onclick="retryFailed()">Retry Failed</button>
         </div>

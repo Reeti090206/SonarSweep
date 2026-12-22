@@ -1,5 +1,6 @@
 import { loadConfig, loadDotEnv, redactSecrets } from "../config.js";
 import { fetchSonarQubeIssues } from "../integrations/sonarqube.js";
+import { sanitizeLogValue } from "../utils/text.js";
 
 interface QualityGateResponse {
   projectStatus?: {
@@ -44,12 +45,13 @@ async function main(): Promise<void> {
     }
 
     const data = (await response.json()) as QualityGateResponse;
-    const gateStatus = data.projectStatus?.status ?? "UNKNOWN";
-    console.log(`SonarQube Quality Gate (${config.sonarQubeProjectKey}): ${gateStatus}`);
+    const gateStatus = sanitizeLogValue(data.projectStatus?.status ?? "UNKNOWN");
+    const safeProjectKey = sanitizeLogValue(config.sonarQubeProjectKey);
+    console.log(`SonarQube Quality Gate (${safeProjectKey}): ${gateStatus}`);
 
     for (const cond of data.projectStatus?.conditions ?? []) {
       console.log(
-        `  - ${cond.metricKey}: ${cond.status} (actual=${cond.actualValue}, threshold=${cond.errorThreshold})`
+        `  - ${sanitizeLogValue(cond.metricKey)}: ${sanitizeLogValue(cond.status)} (actual=${sanitizeLogValue(cond.actualValue)}, threshold=${sanitizeLogValue(cond.errorThreshold)})`
       );
     }
 
@@ -63,11 +65,11 @@ async function main(): Promise<void> {
     console.log(`\nOpen SonarQube issues: ${issues.length}`);
     for (const issue of issues.slice(0, 20)) {
       console.log(
-        `  - [${issue.severity}] [${issue.category}] ${issue.filePath}:${issue.line ?? "?"} (${issue.rule}) - ${issue.message}`
+        `  - [${sanitizeLogValue(issue.severity)}] [${sanitizeLogValue(issue.category)}] ${sanitizeLogValue(issue.filePath)}:${issue.line ?? "?"} (${sanitizeLogValue(issue.rule)}) - ${sanitizeLogValue(issue.message)}`
       );
     }
 
-    if (gateStatus !== "OK") {
+    if (data.projectStatus?.status !== "OK") {
       process.exitCode = 1;
     }
   } catch (error) {

@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { loadConfig, loadDotEnv, redactSecrets } from "../config.js";
 import { discoverAccessibleRepositories } from "../integrations/github.js";
 import { listMultiRepoRuns, loadMultiRepoRunState } from "../orchestrator/multi-repo.js";
 import type { RepoScanTarget } from "../types.js";
+import { assertSafeIdentifier, resolveSafePath, SafePathError } from "../utils/path-safety.js";
 import {
   getMultiRepoBaseDir,
   readActiveWorker,
@@ -26,8 +27,23 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
 }
 
-export function createDashboardServer(port: number = Number(process.env.PORT || 4310)): http.Server {
-  const baseDir = getMultiRepoBaseDir();
+function readJsonFileSafe(filePath: string): unknown | null {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export function createDashboardServer(
+  port: number = Number(process.env.PORT || 4310),
+  baseDirOverride?: string
+): http.Server {
+  const baseDir = path.resolve(baseDirOverride ?? getMultiRepoBaseDir());
   const htmlPath = path.resolve(process.cwd(), "src", "ui", "dashboard.html");
 
   const server = http.createServer(async (req, res) => {
@@ -86,14 +102,21 @@ export function createDashboardServer(port: number = Number(process.env.PORT || 
 
       const runMatch = /^\/api\/runs\/([^/]+)(?:\/(.+))?$/.exec(pathname);
       if (runMatch) {
-        const runId = decodeURIComponent(runMatch[1]);
+        let rawRunId: string;
+        try {
+          rawRunId = decodeURIComponent(runMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: "Invalid run identifier." });
+          return;
+        }
+        const runId = assertSafeIdentifier(rawRunId, "run identifier");
         const subRoute = runMatch[2];
-        const runDir = path.join(baseDir, runId);
+        const runDir = resolveSafePath(baseDir, runId);
 
         if (req.method === "GET" && !subRoute) {
           const state = loadMultiRepoRunState(runDir);
           if (!state) {
-            sendJson(res, 404, { error: "Run not found." });
+            sendJson(res, 404, { error: "Resource not found." });
             return;
           }
           sendJson(res, 200, state);
@@ -101,23 +124,32 @@ export function createDashboardServer(port: number = Number(process.env.PORT || 
         }
 
         if (req.method === "GET" && subRoute === "summary") {
-          const summaryPath = path.join(runDir, "summary.json");
-          if (!existsSync(summaryPath)) {
-            sendJson(res, 404, { error: "summary.json not found yet." });
+          const summaryPath = resolveSafePath(runDir, "summary.json");
+          const summary = readJsonFileSafe(summaryPath);
+          if (summary === null) {
+            sendJson(res, 404, { error: "Resource not found." });
             return;
           }
-          sendJson(res, 200, JSON.parse(readFileSync(summaryPath, "utf8")));
+          sendJson(res, 200, summary);
           return;
         }
 
         if (req.method === "GET" && subRoute?.startsWith("repos/")) {
-          const slug = subRoute.slice("repos/".length);
-          const repoReportPath = path.join(runDir, "repos", `${slug}.json`);
-          if (!existsSync(repoReportPath)) {
-            sendJson(res, 404, { error: "Repository report not found." });
+          let rawSlug: string;
+          try {
+            rawSlug = decodeURIComponent(subRoute.slice("repos/".length));
+          } catch {
+            sendJson(res, 400, { error: "Invalid repository identifier." });
             return;
           }
-          sendJson(res, 200, JSON.parse(readFileSync(repoReportPath, "utf8")));
+          const slug = assertSafeIdentifier(rawSlug, "repository identifier");
+          const repoReportPath = resolveSafePath(runDir, "repos", `${slug}.json`);
+          const report = readJsonFileSafe(repoReportPath);
+          if (report === null) {
+            sendJson(res, 404, { error: "Resource not found." });
+            return;
+          }
+          sendJson(res, 200, report);
           return;
         }
 
@@ -144,6 +176,10 @@ export function createDashboardServer(port: number = Number(process.env.PORT || 
 
       sendJson(res, 404, { error: "Not found" });
     } catch (error) {
+      if (error instanceof SafePathError) {
+        sendJson(res, 400, { error: "Invalid request path." });
+        return;
+      }
       const raw = error instanceof Error ? error.message : String(error);
       sendJson(res, 500, { error: redactSecrets(raw, config) });
     }
