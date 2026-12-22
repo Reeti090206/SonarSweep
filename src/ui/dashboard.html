@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SonarSweep – Multi-Repository Night Shift</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b31;
+      --border: #263253;
+      --text: #e6ecf8;
+      --muted: #93a3c7;
+      --accent: #4f8cff;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 1180px; margin: 0 auto; display: grid; gap: 20px; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    h1, h2, h3 { margin-top: 0; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #263253; }
+    button.danger { background: var(--err); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    select, input[type="number"] {
+      background: #0d1427;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .repo-list {
+      max-height: 260px;
+      overflow-y: auto;
+      display: grid;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .repo-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 12px;
+      background: #0e1528;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .badge {
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #222e4d;
+      color: var(--muted);
+    }
+    .badge.completed { background: rgba(34, 197, 94, 0.18); color: var(--ok); }
+    .badge.failed { background: rgba(239, 68, 68, 0.18); color: var(--err); }
+    .badge.running { background: rgba(79, 140, 255, 0.2); color: var(--accent); }
+    pre {
+      background: #080c18;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      max-height: 320px;
+      font-size: 12px;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>SonarSweep Night Shift</h1>
+        <div class="badge" id="workerBadge">Checking worker...</div>
+      </div>
+      <div class="row">
+        <button class="secondary" onclick="discoverRepos()">Discover GitHub Repos</button>
+        <button class="danger" onclick="stopRun()">Graceful Stop</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>1. Repository Discovery &amp; Selection</h2>
+      <div class="row">
+        <button class="secondary" onclick="toggleAllRepos(true)">Select All Accessible</button>
+        <button class="secondary" onclick="toggleAllRepos(false)">Clear Selection</button>
+        <label>Duration:
+          <select id="durationPreset" onchange="syncCustomDuration()">
+            <option value="30">30 minutes</option>
+            <option value="60">1 hour</option>
+            <option value="360" selected>6 hours (360 min)</option>
+            <option value="custom">Custom (&gt;= 360 min)</option>
+          </select>
+        </label>
+        <input id="customDuration" type="number" min="1" value="360" style="width:110px;display:none" />
+        <label>Concurrency:
+          <input id="concurrency" type="number" min="1" max="8" value="1" style="width:70px" />
+        </label>
+        <button onclick="startMultiRepoRun()">Start Autonomous Run</button>
+      </div>
+      <div class="repo-list" id="repoList">Click "Discover GitHub Repos" to load accessible repositories.</div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>2. Live Run Progress</h2>
+        <div class="row" style="margin-bottom: 10px;">
+          <select id="runSelect" onchange="loadSelectedRun()"></select>
+          <button class="secondary" onclick="resumeRun()">Resume</button>
+          <button class="secondary" onclick="retryFailed()">Retry Failed</button>
+        </div>
+        <div id="runProgress">No runs yet.</div>
+        <div class="repo-list" id="repoProgressList"></div>
+      </div>
+
+      <div class="card">
+        <h2>3. JSON Reports (Aggregate &amp; Per-Repo)</h2>
+        <div class="row" style="margin-bottom: 10px;">
+          <button class="secondary" onclick="viewSummaryReport()">View summary.json</button>
+        </div>
+        <pre id="reportViewer">Select a run to inspect summary.json or click a repository report.</pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let discoveredRepos = [];
+    let activeRunId = null;
+
+    function syncCustomDuration() {
+      const preset = document.getElementById('durationPreset').value;
+      const custom = document.getElementById('customDuration');
+      custom.style.display = preset === 'custom' ? 'inline-block' : 'none';
+    }
+
+    function getDurationMinutes() {
+      const preset = document.getElementById('durationPreset').value;
+      return preset === 'custom'
+        ? Number(document.getElementById('customDuration').value || 360)
+        : Number(preset);
+    }
+
+    async function discoverRepos() {
+      const container = document.getElementById('repoList');
+      container.textContent = 'Loading accessible GitHub repositories...';
+      const res = await fetch('/api/repos');
+      const data = await res.json();
+      if (!res.ok) {
+        container.textContent = data.error || 'Failed to discover repositories.';
+        return;
+      }
+      discoveredRepos = data.repos || [];
+      renderRepos();
+    }
+
+    function renderRepos() {
+      const container = document.getElementById('repoList');
+      if (discoveredRepos.length === 0) {
+        container.textContent = 'No accessible repositories found.';
+        return;
+      }
+      container.innerHTML = discoveredRepos.map((r, i) => `
+        <label class="repo-item">
+          <span>
+            <input type="checkbox" class="repo-cb" data-idx="${i}" />
+            <strong>${r.fullName}</strong>
+            <span class="badge">${r.isPrivate ? 'private' : 'public'}</span>
+          </span>
+          <a href="${r.htmlUrl}" target="_blank" style="color:#93a3c7;font-size:12px;">${r.htmlUrl}</a>
+        </label>
+      `).join('');
+    }
+
+    function toggleAllRepos(checked) {
+      document.querySelectorAll('.repo-cb').forEach((cb) => { cb.checked = checked; });
+    }
+
+    async function startMultiRepoRun() {
+      const selected = [];
+      document.querySelectorAll('.repo-cb:checked').forEach((cb) => {
+        selected.push(discoveredRepos[Number(cb.dataset.idx)]);
+      });
+      if (selected.length === 0) {
+        alert('Select at least one repository.');
+        return;
+      }
+      const res = await fetch('/api/runs/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repos: selected,
+          durationMinutes: getDurationMinutes(),
+          concurrency: Number(document.getElementById('concurrency').value || 1)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to start run.');
+        return;
+      }
+      activeRunId = data.runId;
+      await refreshRuns();
+    }
+
+    async function refreshRuns() {
+      const res = await fetch('/api/runs');
+      const data = await res.json();
+      document.getElementById('workerBadge').textContent = data.worker && data.worker.alive
+        ? `Worker Running (PID ${data.worker.pid})`
+        : 'Worker Idle';
+
+      const select = document.getElementById('runSelect');
+      const runs = data.runs || [];
+      select.innerHTML = runs.map((r) =>
+        `<option value="${r.runId}" ${r.runId === activeRunId ? 'selected' : ''}>${r.runId} (${r.status})</option>`
+      ).join('');
+      if (!activeRunId && runs.length > 0) activeRunId = runs[0].runId;
+      if (activeRunId) await loadSelectedRun();
+    }
+
+    async function loadSelectedRun() {
+      const runId = document.getElementById('runSelect').value || activeRunId;
+      if (!runId) return;
+      activeRunId = runId;
+      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
+      if (!res.ok) return;
+      const state = await res.json();
+      const total = state.selectedRepos.length;
+      const done = state.completedRepos.length + state.failedRepos.length;
+      document.getElementById('runProgress').innerHTML = `
+        <div>Status: <span class="badge ${state.status}">${state.status}</span> |
+        Progress: <strong>${done}/${total}</strong> |
+        Completed: ${state.completedRepos.length} | Failed: ${state.failedRepos.length} | Pending: ${state.pendingRepos.length}</div>
+        <div style="color:#93a3c7;font-size:12px;margin-top:4px;">Duration: ${state.configuredDurationMinutes} min | Started: ${state.startedAt}</div>
+      `;
+      document.getElementById('repoProgressList').innerHTML = state.selectedRepos.map((r) => {
+        const st = state.repoStatuses[r.fullName] || 'pending';
+        const slug = r.fullName.toLowerCase().replace(/[^a-z0-9._-]+/g, '--');
+        return `
+          <div class="repo-item">
+            <span><strong>${r.fullName}</strong> <span class="badge ${st}">${st}</span></span>
+            <button class="secondary" onclick="viewRepoReport('${slug}')">View JSON</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function viewSummaryReport() {
+      if (!activeRunId) return;
+      const res = await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/summary`);
+      document.getElementById('reportViewer').textContent = res.ok ? JSON.stringify(await res.json(), null, 2) : 'summary.json not ready yet.';
+    }
+
+    async function viewRepoReport(slug) {
+      if (!activeRunId) return;
+      const res = await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/repos/${encodeURIComponent(slug)}`);
+      document.getElementById('reportViewer').textContent = res.ok ? JSON.stringify(await res.json(), null, 2) : 'Repository report not ready yet.';
+    }
+
+    async function stopRun() {
+      await fetch('/api/runs/stop', { method: 'POST' });
+      await refreshRuns();
+    }
+
+    async function resumeRun() {
+      if (!activeRunId) return;
+      await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/resume`, { method: 'POST' });
+      await refreshRuns();
+    }
+
+    async function retryFailed() {
+      if (!activeRunId) return;
+      await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/retry-failed`, { method: 'POST' });
+      await refreshRuns();
+    }
+
+    refreshRuns();
+    setInterval(refreshRuns, 5000);
+  </script>
+</body>
+</html>

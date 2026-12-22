@@ -128,12 +128,22 @@ npm run qa
 # 6. Run SonarSweep (Windows PowerShell)
 npm start              # Single Night Shift cycle
 
-# 30-minute test run
+# Single-repository 30-minute test run
 $env:RUN_DURATION_MINUTES="30"; npm run night-shift
 
-# 6-hour competition run (360 minutes is also the default)
+# Single-repository 6-hour competition run (360 minutes is also the default)
 $env:RUN_DURATION_MINUTES="360"; npm run night-shift
 
+# Multi-repository scanning (CLI)
+npm run multi-repo -- --discover
+npm run multi-repo -- --repos owner/repo-a,owner/repo-b --duration 30
+npm run multi-repo -- --all --duration 360 --concurrency 2 --detach
+npm run multi-repo:status
+npm run multi-repo:resume
+
+# Web Dashboard UI (http://localhost:4310)
+npm run ui
+
 npm run stop           # Graceful shutdown
-npm run resume         # Resume from last saved checkpoint
+npm run resume         # Resume single-repo run from last saved checkpoint
 ```

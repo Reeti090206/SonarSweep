@@ -95,3 +95,78 @@ export interface NightShiftState {
   readonly agentOutputs: Record<string, SavedAgentOutputs>;
   readonly processedIssues: Record<string, IssueOutcomeRecord>;
 }
+
+export interface RepoScanTarget {
+  readonly fullName: string;
+  readonly owner: string;
+  readonly repo: string;
+  readonly htmlUrl: string;
+  readonly defaultBranch: string;
+  readonly isPrivate?: boolean;
+  readonly sonarQubeProjectKey?: string;
+  readonly localPath?: string;
+}
+
+export type RepoScanStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+
+export interface RepoIssueReportItem {
+  readonly issueKey: string;
+  readonly category: IssueCategory;
+  readonly severity: IssueSeverity;
+  readonly filePath: string;
+  readonly line?: number;
+  readonly description: string;
+  readonly suggestedFix?: string;
+  readonly fixStatus: IssueOutcomeStatus | "not_attempted";
+  readonly testResult: "passed" | "failed" | "not_run";
+  readonly branchName?: string;
+}
+
+export interface RepoJsonReport {
+  readonly runId: string;
+  readonly repoUrl: string;
+  readonly repoName: string;
+  readonly scanStatus: RepoScanStatus;
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly sonarQubeVerificationStatus: string;
+  readonly issues: readonly RepoIssueReportItem[];
+  readonly error?: string;
+}
+
+export interface AggregateSummaryReport {
+  readonly runId: string;
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly configuredDurationMinutes: number;
+  readonly elapsedMs: number;
+  readonly totalRepositoriesSelected: number;
+  readonly repositoriesCompleted: number;
+  readonly repositoriesFailed: number;
+  readonly repositoriesPending: number;
+  readonly totalBugsFound: number;
+  readonly totalVulnerabilitiesFound: number;
+  readonly totalCodeSmellsFound: number;
+  readonly issuesBySeverity: Record<IssueSeverity, number>;
+  readonly fixesProposed: number;
+  readonly fixesAttempted: number;
+  readonly testsPassed: number;
+  readonly testsFailed: number;
+  readonly qualityGateResults: Record<string, string>;
+}
+
+export interface MultiRepoRunState {
+  readonly runId: string;
+  readonly startedAt: string;
+  readonly expiresAt: string;
+  readonly endedAt?: string;
+  readonly configuredDurationMinutes: number;
+  readonly status: "running" | "completed" | "stopped" | "failed";
+  readonly selectedRepos: readonly RepoScanTarget[];
+  readonly completedRepos: readonly string[];
+  readonly failedRepos: readonly string[];
+  readonly pendingRepos: readonly string[];
+  readonly repoStatuses: Record<string, RepoScanStatus>;
+  readonly recoveryEvents: number;
+  readonly lastCheckpointAt: string;
+}

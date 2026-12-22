@@ -1,7 +1,23 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { defaultGitRunner, type GitRunner } from "./git.js";
+import { parseRetryAfterMs, RateLimitError, TransientNetworkError, withExponentialBackoff } from "../utils/retry.js";
 import { trimTrailingSlashes } from "../utils/text.js";
+import { defaultGitRunner, type GitRunner } from "./git.js";
+
+export interface DiscoveredGitHubRepo {
+  readonly fullName: string;
+  readonly owner: string;
+  readonly repo: string;
+  readonly htmlUrl: string;
+  readonly cloneUrl: string;
+  readonly defaultBranch: string;
+  readonly isPrivate: boolean;
+  readonly permissions: {
+    readonly admin: boolean;
+    readonly push: boolean;
+    readonly pull: boolean;
+  };
+}
 
 export interface GitHubClientOptions {
   readonly token?: string;
@@ -228,4 +244,95 @@ export async function ensureLocalRepoCheckout(
   }
 
   return options.workspaceDir;
+}
+
+interface RawGitHubRepoItem {
+  full_name: string;
+  name: string;
+  owner?: { login?: string };
+  html_url: string;
+  clone_url: string;
+  default_branch?: string;
+  private?: boolean;
+  permissions?: {
+    admin?: boolean;
+    push?: boolean;
+    pull?: boolean;
+  };
+}
+
+/**
+ * Discovers GitHub repositories accessible to the authenticated token (public & private).
+ * Respects GitHub rate limits (HTTP 429 / 403) and retries transient failures.
+ */
+export async function discoverAccessibleRepositories(
+  options: {
+    readonly token?: string;
+    readonly apiBaseUrl?: string;
+    readonly maxPages?: number;
+    readonly maxRetries?: number;
+    readonly baseDelayMs?: number;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<DiscoveredGitHubRepo[]> {
+  if (!options.token) {
+    throw new Error("GITHUB_TOKEN is required to discover accessible GitHub repositories.");
+  }
+
+  const baseUrl = trimTrailingSlashes(options.apiBaseUrl ?? "https://api.github.com");
+  const maxPages = options.maxPages ?? 5;
+  const discovered: DiscoveredGitHubRepo[] = [];
+
+  for (let page = 1; page <= maxPages; page += 1) {
+    const url = `${baseUrl}/user/repos?per_page=100&page=${page}&affiliation=owner,collaborator,organization_member&sort=updated`;
+
+    const items = await withExponentialBackoff(
+      async () => {
+        const response = await fetchImpl(url, {
+          method: "GET",
+          headers: buildGitHubHeaders(options.token!)
+        });
+
+        if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
+          const retryAfter = parseRetryAfterMs(response.headers.get("retry-after"));
+          throw new RateLimitError(`GitHub rate limit reached (HTTP ${response.status}).`, retryAfter);
+        }
+        if (response.status >= 500) {
+          throw new TransientNetworkError(`GitHub API temporary error (HTTP ${response.status}).`);
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`GitHub authentication failed (HTTP ${response.status}). Check GITHUB_TOKEN.`);
+        }
+        if (!response.ok) {
+          throw new Error(`GitHub repository discovery failed with HTTP ${response.status} ${response.statusText}`);
+        }
+        return (await response.json()) as RawGitHubRepoItem[];
+      },
+      { maxRetries: options.maxRetries ?? 3, baseDelayMs: options.baseDelayMs ?? 250 }
+    );
+
+    for (const item of items) {
+      const owner = item.owner?.login ?? item.full_name.split("/")[0] ?? "";
+      discovered.push({
+        fullName: item.full_name,
+        owner,
+        repo: item.name,
+        htmlUrl: item.html_url,
+        cloneUrl: item.clone_url,
+        defaultBranch: item.default_branch ?? "main",
+        isPrivate: Boolean(item.private),
+        permissions: {
+          admin: Boolean(item.permissions?.admin),
+          push: Boolean(item.permissions?.push),
+          pull: item.permissions?.pull ?? true
+        }
+      });
+    }
+
+    if (items.length < 100) {
+      break;
+    }
+  }
+
+  return discovered;
 }
