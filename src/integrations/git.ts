@@ -11,8 +11,14 @@ export interface GitCommandResult {
 export type GitRunner = (args: readonly string[], cwd: string) => Promise<GitCommandResult>;
 
 export const defaultGitRunner: GitRunner = async (args, cwd) => {
-  const { stdout, stderr } = await execFileAsync("git", [...args], { cwd });
-  return { stdout: stdout.trim(), stderr: stderr.trim() };
+  try {
+    const { stdout, stderr } = await execFileAsync("git", [...args], { cwd });
+    return { stdout: stdout.trim(), stderr: stderr.trim() };
+  } catch (error) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const sanitized = rawMessage.replace(/(AUTHORIZATION:\s*basic\s+)[A-Za-z0-9+/=]+/gi, "$1[REDACTED]");
+    throw new Error(sanitized);
+  }
 };
 
 /**

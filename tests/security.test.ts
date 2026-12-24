@@ -4,6 +4,7 @@ import type http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { redactSecrets } from "../src/config.js";
 import { createDashboardServer } from "../src/ui/server.js";
 import { assertSafeIdentifier, resolveSafePath, SafePathError } from "../src/utils/path-safety.js";
 import { sanitizeLogValue, stripMarkdownCodeFence, trimTrailingSlashes } from "../src/utils/text.js";
@@ -173,6 +174,16 @@ describe("Security & Accessibility Remediation", () => {
       assert.equal(trimTrailingSlashes("https://example.com///"), "https://example.com");
       assert.equal(stripMarkdownCodeFence("```json\n{\"ok\":true}\n```"), '{"ok":true}');
       assert.equal(stripMarkdownCodeFence("```{\"ok\":true}```"), '{"ok":true}');
+    });
+
+    it("redacts Base64 Basic Auth headers derived from GITHUB_TOKEN", () => {
+      const fakeToken = "github_pat_example_secret_12345";
+      const basicB64 = Buffer.from(`x-access-token:${fakeToken}`, "utf8").toString("base64");
+      const rawLog = `Command failed: git -c http.extraheader=AUTHORIZATION: basic ${basicB64} fetch origin main`;
+      const redacted = redactSecrets(rawLog, { githubToken: fakeToken });
+      assert.equal(redacted.includes(basicB64), false);
+      assert.equal(redacted.includes(fakeToken), false);
+      assert.ok(redacted.includes("[REDACTED]"));
     });
   });
 

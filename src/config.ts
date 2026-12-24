@@ -164,13 +164,17 @@ export function redactSecrets(
   config: Pick<SonarSweepConfig, "geminiApiKey" | "sonarQubeToken" | "githubToken">
 ): string {
   let output = text;
-  const secrets = [config.geminiApiKey, config.sonarQubeToken, config.githubToken].filter(
-    (s): s is string => typeof s === "string" && s.length >= 4
-  );
+  const secrets = [
+    config.geminiApiKey,
+    config.sonarQubeToken,
+    config.githubToken,
+    config.githubToken ? Buffer.from(`x-access-token:${config.githubToken}`, "utf8").toString("base64") : undefined
+  ].filter((s): s is string => typeof s === "string" && s.length >= 4);
 
   for (const secret of secrets) {
     output = output.split(secret).join("[REDACTED]");
   }
+  output = output.replace(/(AUTHORIZATION:\s*basic\s+)[A-Za-z0-9+/=]+/gi, "$1[REDACTED]");
   return output;
 }
 
